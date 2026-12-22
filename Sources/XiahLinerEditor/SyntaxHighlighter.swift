@@ -4,7 +4,7 @@ import AppKit
 /// Good enough for reading code snippets; can be swapped for Tree-sitter/Splash later.
 public enum SyntaxHighlighter {
 
-    public static func highlight(code: String, language: String, font: NSFont = Theme.codeFont, baseColor: NSColor = Theme.textColor) -> NSAttributedString {
+    public static func highlight(code: String, language: String, font: NSFont = Theme.codeFont, baseColor: NSColor = Theme.codeTextColor) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 2
         paragraph.lineBreakMode = .byWordWrapping
@@ -34,11 +34,11 @@ public enum SyntaxHighlighter {
             }
         }
 
-        let commentAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.secondaryLabelColor]
-        let stringAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.systemRed]
-        let numberAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.systemBlue]
-        let keywordAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.systemPink]
-        let typeAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.systemTeal]
+        let commentAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: Theme.codeCommentColor]
+        let stringAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: Theme.codeStringColor]
+        let numberAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: Theme.codeNumberColor]
+        let keywordAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: Theme.codeKeywordColor]
+        let typeAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: Theme.codeTypeColor]
 
         // Comments.
         if let blockComment = rules.blockComment {

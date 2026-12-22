@@ -22,9 +22,51 @@ public enum Theme {
         light: NSColor(calibratedRed: 0.20, green: 0.45, blue: 0.95, alpha: 0.18),
         dark: NSColor(calibratedRed: 0.35, green: 0.60, blue: 1.00, alpha: 0.28)
     )
+    // Code blocks use the opposite of the main theme (like zenn.dev): dark on a light UI,
+    // light on a dark UI. Syntax colors are tuned to stay readable on both backgrounds.
     public static let codeBackground = dynamic(
-        light: NSColor(calibratedWhite: 0.955, alpha: 1),
-        dark: NSColor(calibratedWhite: 0.165, alpha: 1)
+        light: NSColor(calibratedRed: 0.118, green: 0.129, blue: 0.161, alpha: 1), // #1e2129
+        dark: NSColor(calibratedRed: 0.933, green: 0.929, blue: 0.902, alpha: 1)    // #eeede6
+    )
+    public static let codeTextColor = dynamic(
+        light: NSColor(calibratedRed: 0.925, green: 0.933, blue: 0.949, alpha: 1),
+        dark: NSColor(calibratedRed: 0.118, green: 0.125, blue: 0.149, alpha: 1)
+    )
+    public static let codeSecondaryTextColor = dynamic(
+        light: NSColor(calibratedWhite: 0.66, alpha: 1),
+        dark: NSColor(calibratedWhite: 0.38, alpha: 1)
+    )
+    public static let codeBorderColor = dynamic(
+        light: NSColor(calibratedWhite: 0.30, alpha: 1),
+        dark: NSColor(calibratedWhite: 0.78, alpha: 1)
+    )
+    public static let codeKeywordColor = dynamic(
+        light: NSColor(calibratedRed: 1.00, green: 0.45, blue: 0.62, alpha: 1),
+        dark: NSColor(calibratedRed: 0.70, green: 0.08, blue: 0.38, alpha: 1)
+    )
+    public static let codeStringColor = dynamic(
+        light: NSColor(calibratedRed: 1.00, green: 0.64, blue: 0.40, alpha: 1),
+        dark: NSColor(calibratedRed: 0.72, green: 0.20, blue: 0.05, alpha: 1)
+    )
+    public static let codeCommentColor = dynamic(
+        light: NSColor(calibratedWhite: 0.56, alpha: 1),
+        dark: NSColor(calibratedWhite: 0.40, alpha: 1)
+    )
+    public static let codeNumberColor = dynamic(
+        light: NSColor(calibratedRed: 0.50, green: 0.78, blue: 1.00, alpha: 1),
+        dark: NSColor(calibratedRed: 0.08, green: 0.30, blue: 0.72, alpha: 1)
+    )
+    public static let codeTypeColor = dynamic(
+        light: NSColor(calibratedRed: 0.45, green: 0.86, blue: 0.78, alpha: 1),
+        dark: NSColor(calibratedRed: 0.02, green: 0.44, blue: 0.42, alpha: 1)
+    )
+    public static let codeLinkColor = dynamic(
+        light: NSColor(calibratedRed: 0.52, green: 0.78, blue: 1.00, alpha: 1),
+        dark: NSColor(calibratedRed: 0.05, green: 0.32, blue: 0.70, alpha: 1)
+    )
+    public static let codeButtonBackground = dynamic(
+        light: NSColor(calibratedWhite: 1.0, alpha: 0.14),
+        dark: NSColor(calibratedWhite: 0.0, alpha: 0.08)
     )
     public static let inlineCodeBackground = dynamic(
         light: NSColor(calibratedWhite: 0.91, alpha: 1),

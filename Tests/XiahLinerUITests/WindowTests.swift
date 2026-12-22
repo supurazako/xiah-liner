@@ -704,7 +704,11 @@ final class WindowTests: XCTestCase {
         controller.toggleSidebarFromMenu()
         pump(0.2)
 
-        // Dark appearance snapshot.
+        // Dark appearance snapshot (back on tab 1, scrolled to the code block).
+        controller.selectTabFromMenu(index: 0)
+        pump(0.15)
+        press("G")
+        pump(0.2)
         window.appearance = NSAppearance(named: .darkAqua)
         window.effectiveAppearance.performAsCurrentDrawingAppearance {
             window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor

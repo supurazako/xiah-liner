@@ -118,8 +118,17 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         guard !ids.isEmpty, let current = currentID, let index = ids.firstIndex(of: current) else { return "" }
         let percent = Int((Double(index + 1) / Double(ids.count) * 100).rounded())
         var text = "\(index + 1)/\(ids.count) (\(percent)%)"
-        if mode == .insert, let rawCaret = (rowFor(current) as? BulletRowView)?.caretRawOffset {
-            text += " · \(rawCaret + 1)列"
+        if mode == .insert, let rawCaret = rowFor(current)?.caretRawOffset {
+            if let node = session.document.node(id: current), case .codeBlock(let block) = node.kind {
+                // Inside a code block show line and column instead of a flat offset.
+                let ns = block.content as NSString
+                let clamped = min(max(rawCaret, 0), ns.length)
+                let lines = ns.substring(to: clamped).components(separatedBy: "\n")
+                let column = (lines.last?.count ?? 0) + 1
+                text += " · \(lines.count)行 \(column)列"
+            } else {
+                text += " · \(rawCaret + 1)列"
+            }
         }
         return text
     }
@@ -220,6 +229,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
 
     /// Titles of the rows currently shown in the view (used by tests).
     var visibleNodeTitlesForTesting: [String] { visibleNodes.map(\.node.text) }
+    /// The code row view for `nodeID` (used by tests).
+    func codeRowForTesting(_ nodeID: UUID) -> CodeRowView? { rowFor(nodeID) as? CodeRowView }
     /// Current NORMAL-mode cursor column (rendered UTF-16 offset), used by tests.
     var cursorColumnForTesting: Int { cursorColumn }
     /// Whether the current row is currently drawing the NORMAL-mode block cursor.
@@ -287,7 +298,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
                 row = bulletRow
             case .codeBlock:
                 let codeRow = CodeRowView(nodeID: item.id, delegate: self, session: session)
-                codeRow.configure(node: item.node, depth: item.depth)
+                codeRow.configure(node: item.node, depth: item.depth, isCurrent: item.id == currentID)
                 row = codeRow
             case .raw:
                 let rawRow = RawRowView(nodeID: item.id, delegate: self)
@@ -870,10 +881,46 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     private func enterInsertAtCursor(_ start: InsertStart) {
         guard let id = currentID, let node = session.document.node(id: id) else { return }
         guard node.isBullet else {
-            showMessage("このノードは編集できません（コードブロックは読み取り専用）")
+            if case .codeBlock(let block) = node.kind {
+                if block.filePath != nil {
+                    showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
+                } else {
+                    switch start {
+                    case .beforeCursor, .firstNonBlank:
+                        enterCodeEditing(caret: .start)
+                    case .afterCursor, .end:
+                        enterCodeEditing(caret: .end)
+                    }
+                }
+            } else {
+                showMessage("このノードは編集できません")
+            }
             return
         }
         enterInsert(caret: .index(rawCaretOffset(for: start)), pushUndo: true)
+    }
+
+    /// Enters INSERT mode for a plain (non file-referenced) code block.
+    private func enterCodeEditing(caret: InsertCaret) {
+        guard let id = currentID, let node = session.document.node(id: id), case .codeBlock(let block) = node.kind else { return }
+        guard block.filePath == nil else {
+            showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
+            return
+        }
+        pushUndoSnapshot()
+        mode = .insert
+        visualAnchorID = nil
+        if pendingKeys != nil { setPendingKeys(nil) }
+        for row in orderedRows {
+            (row as? BulletRowView)?.setCursorColumn(nil)
+        }
+        if let row = rowFor(id) as? CodeRowView {
+            row.beginEditing(caret: caret)
+        }
+        delegate?.editor(self, didChangeMode: mode)
+        setActive()
+        scrollCurrentToVisible()
+        notifyPosition()
     }
 
     // MARK: - INSERT mode
@@ -980,6 +1027,17 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             mode = .normal
             visualAnchorID = nil
             delegate?.editor(self, didChangeMode: mode)
+        }
+        // Code blocks: double-click enters editing at the clicked character (plain blocks only).
+        if let node = session.document.node(id: nodeID), case .codeBlock(let block) = node.kind {
+            setCurrent(nodeID, scroll: false)
+            if block.filePath != nil {
+                focus()
+                showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
+                return
+            }
+            enterCodeEditing(caret: caretIndex.map { InsertCaret.index($0) } ?? .end)
+            return
         }
         // Double-click passes an insertion offset in the rendered text; translate it to raw Markdown.
         var rawCaret: Int?
@@ -1153,6 +1211,33 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
 
     func rowDidRequestOpenLightbox(_ image: NSImage, title: String) {
         ImageLightbox.show(image: image, title: title, parentWindow: window)
+    }
+
+    // MARK: - RowActionDelegate: code block editing
+
+    func rowDidRequestCodeTextChange(_ nodeID: UUID, text: String) {
+        session.mutate { document in
+            document.update(id: nodeID) { node in
+                guard case .codeBlock(var block) = node.kind else { return }
+                block.content = text
+                node.kind = .codeBlock(block)
+                node.text = text
+            }
+        }
+        layoutRows()
+        notifyPosition()
+    }
+
+    func rowDidRequestEndCodeEditing(_ nodeID: UUID) {
+        exitInsertToNormal()
+    }
+
+    func rowDidRequestCodeUndo(_ nodeID: UUID) {
+        undoInternal()
+    }
+
+    func rowDidRequestCodeRedo(_ nodeID: UUID) {
+        redoInternal()
     }
 
     // MARK: - Navigation

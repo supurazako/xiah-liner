@@ -155,6 +155,17 @@ XiahLinerApp (実行ファイル: main.swift)
 - 折りたたみ系（`zM` / `zR` / `zm` / `zr`）はズームルート自身も対象に含める（`zM` でルート 1 行だけになり、`zr` で開いていく）。
 - `revealAndSelectMatch`（検索）は、ズーム範囲外のヒットへ移動するときだけズームをドキュメントルートに戻す。ズームルート自身やその子孫は範囲内として扱う。
 
+### 3.9 コードブロックの編集・テーマ・コピー
+
+- **テーマ反転**: `Theme.codeBackground` はライトテーマで濃いスレート（`#1e2129`）、ダークテーマで明るい用紙色（`#eeede6`）になる動的カラー。コード用の文字色・キーワード・文字列・コメント・数値・型・リンク色もすべて `Theme` の動的カラー（`codeTextColor` / `codeKeywordColor` など）にし、`SyntaxHighlighter` はそれらを使う。ブロック枠線は `codeBorderColor` の半透明。
+- **編集**: 通常のコードブロック（`filePath == nil`）は NORMAL モードで `i` / `a` / `I` / `A`、またはダブルクリックで INSERT 編集に入る。
+  - `CodeRowView` の本文は `CodeTextView`（`NSTextView` サブクラス）。INSERT 中は生のコードを等幅フォント・`codeTextColor` で表示し、`insertionPointColor` も `codeTextColor` にして暗い背景でもカーソルが見えるようにする。ハイライトは INSERT を抜けたとき（行の再構築時）に再適用する。
+  - `CodeTextView.keyDown` が `Enter`（現在行の先頭空白を引き継いで改行）、`Tab`（4 スペース挿入）、`Shift+Tab`（現在行の先頭空白を最大 4 つ削除）、`Esc`（NORMAL へ）、`Cmd+Z` / `Cmd+Shift+Z`（Undo / Redo）を処理する。日本語 IME 変換中の `Esc` は IME に渡す。
+  - 入力のたびに `rowDidRequestCodeTextChange` → `session.mutate` で `codeBlock.content`（と `node.text`）を更新し、行の高さを再計算・自動保存。Undo は他の編集と同じスナップショット方式（INSERT 開始時に 1 つ積み、変更がなければ終了時に捨てる）。
+  - ステータスバーの位置表示はコード編集中だけ `· 2行 10列` のように行・列で示す。
+  - `file:` 参照のブロックは読み取り専用。`i` / `a` やダブルクリックをすると「ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）」と表示する。
+- **コピー**: ヘッダ右端に「コピー」ボタン（`copyButtonRect`）を描く。クリックで `NSPasteboard.general` に現在の内容（`file:` 参照ならライブなファイル内容）をコピーし、1.5 秒間「✓ コピー」表示に変える。ボタンはヘッダのレイアウト時に矩形を計算し、`mouseDown` でヒットテストする。ヘッダの言語名・ファイルリンクも `codeSecondaryTextColor` / `codeLinkColor` を使う。
+
 ## 4. UI シェル（`XiahLinerUI`）
 
 - `MainWindowController` がルートビューを持ち、**ステータスバーを下、その上をサイドバー（既定 220pt）+ 1pt の仕切り + 右領域** に手動フレームレイアウトで置く。右領域は `RightAreaView` で、上にタブバー（30pt）、下にペインコンテナを持つ。
@@ -180,8 +191,8 @@ XiahLinerApp (実行ファイル: main.swift)
 ## 5. テスト
 
 - `XiahLinerCoreTests`（27 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット。
-- `XiahLinerEditorTests`（57 件）:
-  - `EditorKeyTests`（42 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）。
+- `XiahLinerEditorTests`（63 件）:
+  - `EditorKeyTests`（48 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン）。
   - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
   - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。
 - `XiahLinerUITests`（14 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）を検証。

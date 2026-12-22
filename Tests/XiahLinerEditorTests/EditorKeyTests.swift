@@ -1050,6 +1050,144 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertTrue(saved.contains("// snapshot content"), saved)
     }
 
+    // MARK: - Code block editing & copy
+
+    private var activeCodeTextView: CodeTextView? {
+        window.firstResponder as? CodeTextView
+    }
+
+    private func typeCode(_ text: String) {
+        guard let view = activeCodeTextView else {
+            XCTFail("expected the code text view to be first responder")
+            return
+        }
+        view.insertText(text, replacementRange: view.selectedRange())
+    }
+
+    func testPlainCodeBlockCanBeEditedInInsertMode() {
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  ```\n- After\n")
+        XCTAssertEqual(currentText, "Code")
+        press("j") // move to the code block row
+        let codeID = session.document.nodes[0].children[0].id
+        XCTAssertEqual(editor.currentID, codeID)
+
+        press("a") // edit the code block at the end
+        XCTAssertEqual(editor.mode, .insert)
+        guard let codeView = activeCodeTextView else { return XCTFail("the code text view should take focus in INSERT mode") }
+        XCTAssertEqual(codeView.string, "let a = 1")
+        XCTAssertTrue(editor.positionText.contains("1行 10列"), editor.positionText)
+
+        typeCode(" // comment")
+        press("\r", keyCode: 36) // newline inside the code block
+        typeCode("let b = 2")
+        XCTAssertEqual(editor.mode, .insert, "Enter inside a code block must not create an outline node")
+        XCTAssertTrue(editor.positionText.contains("2行 10列"), editor.positionText)
+        XCTAssertEqual(session.document.nodes[0].children.count, 1)
+
+        press("\u{1b}", keyCode: 53) // Esc -> NORMAL
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertTrue(window.firstResponder === editor)
+        guard case .codeBlock(let block) = session.document.node(id: codeID)?.kind else { return XCTFail("expected code block") }
+        XCTAssertEqual(block.content, "let a = 1 // comment\nlet b = 2")
+        XCTAssertEqual(block.language, "swift")
+        XCTAssertEqual(editor.currentID, codeID)
+
+        // Saving writes the edited code back into the Markdown file with proper indentation.
+        session.saveNow()
+        let saved = try! String(contentsOf: session.url, encoding: .utf8)
+        XCTAssertTrue(saved.contains("  ```swift\n  let a = 1 // comment\n  let b = 2\n  ```"), saved)
+    }
+
+    func testCodeEditingAutoIndentTabShiftTabAndUndo() {
+        loadMarkdown("- Code\n  ```python\n      def f():\n          pass\n  ```\n")
+        press("j")
+        let codeID = session.document.nodes[0].children[0].id
+        press("A") // edit at the end of the code block
+        guard activeCodeTextView != nil else { return XCTFail("no code text view") }
+
+        press("\r", keyCode: 36) // keeps the 8 leading spaces of the current line
+        typeCode("return 1")
+        press("\t", keyCode: 48, modifiers: [.shift]) // removes 4 leading spaces -> 4 spaces remain
+        typeCode("!")
+        press("\t", keyCode: 48) // inserts 4 spaces at the caret
+        typeCode("# done")
+        press("\u{1b}", keyCode: 53)
+
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "    def f():\n        pass\n    return 1!    # done")
+
+        // Undo reverts the whole code editing session in one step.
+        press("u")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "    def f():\n        pass")
+        press("r", modifiers: [.control]) // redo brings the edit back
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "    def f():\n        pass\n    return 1!    # done")
+    }
+
+    func testCodeBlockDoubleClickEntersEditingAtPosition() {
+        loadMarkdown("- Code\n  ```swift\n  let value = 1\n  ```\n")
+        let codeID = session.document.nodes[0].children[0].id
+        editor.rowDidRequestEnterInsert(codeID, caretIndex: 4) // after "let "
+        XCTAssertEqual(editor.mode, .insert)
+        guard let codeView = activeCodeTextView else { return XCTFail("no code text view") }
+        XCTAssertEqual(codeView.selectedRange().location, 4)
+        typeCode("old")
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let oldvalue = 1")
+    }
+
+    func testFileReferencedCodeBlockStaysReadOnly() {
+        let sourceURL = root.appendingPathComponent("snippet.swift")
+        try! "let a = 1\n".write(to: sourceURL, atomically: true, encoding: .utf8)
+        loadMarkdown("- Code\n  ```swift file:snippet.swift\n  // old\n  ```\n")
+        press("j")
+        let codeID = session.document.nodes[0].children[0].id
+        XCTAssertEqual(editor.currentID, codeID)
+
+        press("i")
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertTrue(delegate.lastMessage.contains("読み取り専用"), delegate.lastMessage)
+
+        editor.rowDidRequestEnterInsert(codeID, caretIndex: 0)
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertTrue(delegate.lastMessage.contains("読み取り専用"), delegate.lastMessage)
+
+        // The live content still comes from the referenced file, not the snapshot.
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.filePath, "snippet.swift")
+    }
+
+    func testCodeBlockCopyButtonCopiesContentToPasteboard() {
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  print(a)\n  ```\n")
+        let codeID = session.document.nodes[0].children[0].id
+        let row = editor.codeRowForTesting(codeID)!
+        XCTAssertTrue(row.isEditableCodeBlock)
+        let center = row.convert(NSPoint(x: row.copyButtonRectForTesting.midX, y: row.copyButtonRectForTesting.midY), to: nil)
+        let event = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: center,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        )!
+        row.mouseDown(with: event)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "let a = 1\nprint(a)")
+        XCTAssertTrue(row.isShowingCopiedForTesting)
+        XCTAssertEqual(editor.currentID, session.document.nodes[0].id, "clicking copy does not change the current node")
+    }
+
+    func testCodeBlockCopyButtonCopiesLiveFileContent() {
+        let sourceURL = root.appendingPathComponent("snippet.swift")
+        try! "let live = 42\n".write(to: sourceURL, atomically: true, encoding: .utf8)
+        loadMarkdown("- Code\n  ```swift file:snippet.swift\n  // old snapshot\n  ```\n")
+        let codeID = session.document.nodes[0].children[0].id
+        let row = editor.codeRowForTesting(codeID)!
+        XCTAssertFalse(row.isEditableCodeBlock)
+        row.performCopy()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "let live = 42")
+    }
+
     // MARK: - NORMAL-mode cursor position
 
     private func loadMarkdown(_ markdown: String) {

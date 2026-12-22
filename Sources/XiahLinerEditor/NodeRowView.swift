@@ -26,6 +26,11 @@ protocol RowActionDelegate: AnyObject {
     func rowTextViewDidRequestUndo(_ textView: RowTextView)
     func rowTextViewDidRequestRedo(_ textView: RowTextView)
     func rowDidRequestOpenLightbox(_ image: NSImage, title: String)
+    // Code block editing
+    func rowDidRequestCodeTextChange(_ nodeID: UUID, text: String)
+    func rowDidRequestEndCodeEditing(_ nodeID: UUID)
+    func rowDidRequestCodeUndo(_ nodeID: UUID)
+    func rowDidRequestCodeRedo(_ nodeID: UUID)
 }
 
 /// Base class for the views that make up the visible outline. Rows use top-left coordinates.
@@ -52,6 +57,8 @@ class RowView: NSView {
     }
     func beginEditing(caret: InsertCaret) {}
     func refreshSearch(query: String?) {}
+    /// Caret position (UTF-16 offset) while this row is being edited in INSERT mode.
+    var caretRawOffset: Int? { nil }
 }
 
 /// Measures an `NSTextView` for a fixed width and returns the required height.
@@ -227,7 +234,7 @@ final class BulletRowView: RowView {
     private let lineHeight: CGFloat = 22
 
     /// Caret position (UTF-16 offset in the raw Markdown) while editing in INSERT mode.
-    var caretRawOffset: Int? {
+    override var caretRawOffset: Int? {
         isEditing ? textView.selectedRange().location : nil
     }
 
@@ -509,13 +516,147 @@ final class BulletRowView: RowView {
     }
 }
 
+// MARK: - CodeTextView
+
+protocol CodeTextViewDelegate: AnyObject {
+    func codeTextViewDidChange(_ textView: CodeTextView)
+    func codeTextViewDidRequestEscape(_ textView: CodeTextView)
+    func codeTextViewDidRequestUndo(_ textView: CodeTextView)
+    func codeTextViewDidRequestRedo(_ textView: CodeTextView)
+}
+
+/// Text view used while editing a code block in INSERT mode.
+/// Enter inserts a newline (keeping the current line's indentation), Tab inserts 4 spaces,
+/// Shift+Tab removes up to 4 leading spaces, and Esc returns to NORMAL mode.
+final class CodeTextView: NSTextView, NSTextViewDelegate {
+
+    weak var codeDelegate: CodeTextViewDelegate?
+
+    static func make() -> CodeTextView {
+        let view = CodeTextView(frame: .zero)
+        view.configure()
+        return view
+    }
+
+    private func configure() {
+        isEditable = false
+        isSelectable = false
+        isRichText = false
+        importsGraphics = false
+        allowsUndo = false
+        drawsBackground = false
+        textContainerInset = .zero
+        textContainer?.lineFragmentPadding = 0
+        isVerticallyResizable = true
+        isHorizontallyResizable = false
+        minSize = .zero
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        usesFindBar = false
+        isFieldEditor = false
+        textContainer?.widthTracksTextView = true
+        textContainer?.heightTracksTextView = false
+        textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        insertionPointColor = Theme.codeTextColor
+        delegate = self
+    }
+
+    public func textDidChange(_ notification: Notification) {
+        codeDelegate?.codeTextViewDidChange(self)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if mods.contains(.command) {
+            if event.charactersIgnoringModifiers?.lowercased() == "z" {
+                if mods.contains(.shift) {
+                    codeDelegate?.codeTextViewDidRequestRedo(self)
+                } else {
+                    codeDelegate?.codeTextViewDidRequestUndo(self)
+                }
+                return
+            }
+            super.keyDown(with: event)
+            return
+        }
+
+        if mods.isEmpty || mods == .shift {
+            switch event.keyCode {
+            case 53: // Escape
+                if hasMarkedText() {
+                    super.keyDown(with: event)
+                } else {
+                    codeDelegate?.codeTextViewDidRequestEscape(self)
+                }
+                return
+            case 36, 76: // Return / Enter -> newline, keeping indentation
+                insertNewlineWithIndent()
+                return
+            case 48: // Tab / Shift+Tab
+                if mods.contains(.shift) {
+                    unindentCurrentLine()
+                } else {
+                    insertText("    ", replacementRange: selectedRange())
+                }
+                return
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    private func insertNewlineWithIndent() {
+        let ns = string as NSString
+        let selection = selectedRange()
+        let location = min(max(selection.location, 0), ns.length)
+        let before = ns.substring(to: location) as NSString
+        let newline = before.range(of: "\n", options: .backwards).location
+        let lineStart = newline == NSNotFound ? 0 : newline + 1
+        let prefix = ns.substring(with: NSRange(location: lineStart, length: location - lineStart))
+        var indent = ""
+        for character in prefix {
+            if character == " " || character == "\t" {
+                indent.append(character)
+            } else {
+                break
+            }
+        }
+        insertText("\n" + indent, replacementRange: selection)
+    }
+
+    private func unindentCurrentLine() {
+        let ns = string as NSString
+        let selection = selectedRange()
+        let location = min(max(selection.location, 0), ns.length)
+        let before = ns.substring(to: location) as NSString
+        let newline = before.range(of: "\n", options: .backwards).location
+        let lineStart = newline == NSNotFound ? 0 : newline + 1
+        var count = 0
+        while lineStart + count < location, count < 4, ns.character(at: lineStart + count) == 0x20 {
+            count += 1
+        }
+        if count > 0 {
+            insertText("", replacementRange: NSRange(location: lineStart, length: count))
+        }
+    }
+}
+
 // MARK: - CodeRowView
 
-final class CodeRowView: RowView {
+final class CodeRowView: RowView, CodeTextViewDelegate {
 
     private weak var actionDelegate: RowActionDelegate?
     private let session: DocumentSession
-    private let codeTextView = NSTextView(frame: .zero)
+    private let codeTextView = CodeTextView.make()
 
     private var block = Node.CodeBlock()
     private var depth: Int = 0
@@ -524,16 +665,25 @@ final class CodeRowView: RowView {
     private var fileMissing = false
     private var watcher: LiveFileWatcher?
 
+    private var isCurrent = false
+    private(set) var isEditing = false
+    private var copiedAt: Date?
+    private var copyResetWorkItem: DispatchWorkItem?
+
     private var boxRect = NSRect.zero
     private var openButtonRect = NSRect.zero
+    private var copyButtonRect = NSRect.zero
     private var headerBaselineY: CGFloat = 0
     private var contentX: CGFloat = 0
+
+    private let copyButtonWidth: CGFloat = 62
 
     init(nodeID: UUID, delegate: RowActionDelegate, session: DocumentSession) {
         self.actionDelegate = delegate
         self.session = session
         super.init(nodeID: nodeID)
-        configureCodeTextView()
+        codeTextView.codeDelegate = self
+        addSubview(codeTextView)
     }
 
     required init?(coder: NSCoder) {
@@ -542,29 +692,24 @@ final class CodeRowView: RowView {
 
     deinit {
         watcher = nil
+        copyResetWorkItem?.cancel()
     }
 
-    private func configureCodeTextView() {
-        codeTextView.isEditable = false
-        codeTextView.isSelectable = false
-        codeTextView.isRichText = false
-        codeTextView.drawsBackground = false
-        codeTextView.textContainerInset = .zero
-        codeTextView.textContainer?.lineFragmentPadding = 0
-        codeTextView.isVerticallyResizable = true
-        codeTextView.isHorizontallyResizable = false
-        codeTextView.minSize = .zero
-        codeTextView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        codeTextView.textContainer?.widthTracksTextView = true
-        codeTextView.textContainer?.heightTracksTextView = false
-        codeTextView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        addSubview(codeTextView)
+    /// The referenced file makes a block read-only; plain code blocks can be edited in place.
+    var isEditableCodeBlock: Bool { fileURL == nil }
+
+    override var caretRawOffset: Int? {
+        isEditing ? codeTextView.selectedRange().location : nil
     }
 
-    func configure(node: Node, depth: Int) {
+    func configure(node: Node, depth: Int, isCurrent: Bool) {
         guard case .codeBlock(let block) = node.kind else { return }
         self.block = block
         self.depth = depth
+        self.isCurrent = isCurrent
+        isEditing = false
+        codeTextView.isEditable = false
+        codeTextView.isSelectable = false
 
         if let path = block.filePath, !path.isEmpty {
             let baseDirectory = session.url.deletingLastPathComponent()
@@ -590,6 +735,11 @@ final class CodeRowView: RowView {
         needsDisplay = true
     }
 
+    override func setCurrent(_ isCurrent: Bool) {
+        self.isCurrent = isCurrent
+        needsDisplay = true
+    }
+
     private func updateCodeText() {
         let highlighted = SyntaxHighlighter.highlight(code: content, language: block.language)
         codeTextView.textStorage?.setAttributedString(highlighted)
@@ -597,7 +747,7 @@ final class CodeRowView: RowView {
     }
 
     private func reloadFromDisk() {
-        guard let fileURL else { return }
+        guard let fileURL, !isEditing else { return }
         if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
             let newContent = text.trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
             let wasMissing = fileMissing
@@ -614,6 +764,82 @@ final class CodeRowView: RowView {
             fileMissing = true
             needsDisplay = true
         }
+    }
+
+    // MARK: - Editing
+
+    override func beginEditing(caret: InsertCaret) {
+        guard isEditableCodeBlock else { return }
+        // Show plain, editable text while typing; syntax highlighting returns when INSERT ends.
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        paragraph.lineBreakMode = .byWordWrapping
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Theme.codeFont,
+            .foregroundColor: Theme.codeTextColor,
+            .paragraphStyle: paragraph
+        ]
+        codeTextView.string = content
+        codeTextView.typingAttributes = attributes
+        codeTextView.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: (codeTextView.string as NSString).length))
+        codeTextView.insertionPointColor = Theme.codeTextColor
+        codeTextView.isEditable = true
+        codeTextView.isSelectable = true
+        isEditing = true
+        window?.makeFirstResponder(codeTextView)
+        let length = (codeTextView.string as NSString).length
+        let location: Int
+        switch caret {
+        case .start: location = 0
+        case .end: location = length
+        case .index(let index): location = min(max(index, 0), length)
+        }
+        codeTextView.setSelectedRange(NSRange(location: location, length: 0))
+        codeTextView.scrollRangeToVisible(NSRange(location: location, length: 0))
+        needsDisplay = true
+    }
+
+    // MARK: - CodeTextViewDelegate
+
+    func codeTextViewDidChange(_ textView: CodeTextView) {
+        guard isEditing else { return }
+        content = textView.string
+        actionDelegate?.rowDidRequestCodeTextChange(nodeID, text: content)
+    }
+
+    func codeTextViewDidRequestEscape(_ textView: CodeTextView) {
+        actionDelegate?.rowDidRequestEndCodeEditing(nodeID)
+    }
+
+    func codeTextViewDidRequestUndo(_ textView: CodeTextView) {
+        actionDelegate?.rowDidRequestCodeUndo(nodeID)
+    }
+
+    func codeTextViewDidRequestRedo(_ textView: CodeTextView) {
+        actionDelegate?.rowDidRequestCodeRedo(nodeID)
+    }
+
+    // MARK: - Copy
+
+    private var isShowingCopied: Bool {
+        guard let copiedAt else { return false }
+        return Date().timeIntervalSince(copiedAt) < 1.5
+    }
+
+    /// Copies the code (or the live file's current content) to the clipboard and shows "✓ コピー" briefly.
+    func performCopy() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(content, forType: .string)
+        copiedAt = Date()
+        copyResetWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.copiedAt = nil
+            self?.needsDisplay = true
+        }
+        copyResetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        needsDisplay = true
     }
 
     // MARK: Layout
@@ -637,57 +863,104 @@ final class CodeRowView: RowView {
         headerBaselineY = headerTop
         let totalHeight = codeTop + codeHeight + 10
         boxRect = NSRect(x: contentX, y: 2, width: boxWidth, height: totalHeight - 4)
+
+        // Header rects: copy button on the far right, optional file link to its left.
+        copyButtonRect = NSRect(x: boxRect.maxX - 12 - copyButtonWidth, y: headerTop - 2, width: copyButtonWidth, height: 18)
+        if let path = block.filePath, !path.isEmpty {
+            let fileX = boxRect.minX + 80
+            let fileWidth = max(40, copyButtonRect.minX - 8 - fileX)
+            openButtonRect = NSRect(x: fileX, y: headerTop, width: fileWidth, height: 16)
+        } else {
+            openButtonRect = .zero
+        }
         return totalHeight
     }
 
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
+        if isCurrent {
+            Theme.currentRowBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+        }
+
         let path = NSBezierPath(roundedRect: boxRect, xRadius: 7, yRadius: 7)
         Theme.codeBackground.setFill()
         path.fill()
-        NSColor.separatorColor.withAlphaComponent(0.5).setStroke()
+        Theme.codeBorderColor.withAlphaComponent(0.35).setStroke()
         path.lineWidth = 1
         path.stroke()
 
-        // Header: language on the left, file reference on the right.
+        // Header: language on the left.
         let languageText = block.language.isEmpty ? "code" : block.language
         let languageAttrs: [NSAttributedString.Key: Any] = [
             .font: Theme.smallBoldFont,
-            .foregroundColor: Theme.secondaryTextColor
+            .foregroundColor: Theme.codeSecondaryTextColor
         ]
-        let languagePoint = NSPoint(x: boxRect.minX + 12, y: headerBaselineY)
-        (languageText as NSString).draw(at: languagePoint, withAttributes: languageAttrs)
+        (languageText as NSString).draw(at: NSPoint(x: boxRect.minX + 12, y: headerBaselineY), withAttributes: languageAttrs)
 
-        guard let path = block.filePath, !path.isEmpty else {
-            openButtonRect = .zero
-            return
+        // Copy button.
+        if !copyButtonRect.isEmpty {
+            let copied = isShowingCopied
+            let buttonPath = NSBezierPath(roundedRect: copyButtonRect, xRadius: 5, yRadius: 5)
+            (copied ? Theme.codeLinkColor.withAlphaComponent(0.30) : Theme.codeButtonBackground).setFill()
+            buttonPath.fill()
+            let title = copied ? "✓ コピー" : "コピー"
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+                .foregroundColor: copied ? Theme.codeLinkColor : Theme.codeTextColor,
+                .paragraphStyle: paragraph
+            ]
+            let size = (title as NSString).size(withAttributes: attrs)
+            let rect = NSRect(x: copyButtonRect.minX, y: copyButtonRect.midY - size.height / 2, width: copyButtonRect.width, height: size.height)
+            (title as NSString).draw(with: rect, options: [.usesLineFragmentOrigin], attributes: attrs)
         }
+
+        // File reference (live code blocks).
+        guard let filePath = block.filePath, !filePath.isEmpty, !openButtonRect.isEmpty else { return }
         var suffix = ""
         if fileMissing { suffix = "（見つかりません・スナップショット表示）" }
-        let fileText = "↗ \(path)\(suffix)"
+        let fileText = "↗ \(filePath)\(suffix)"
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingMiddle
         paragraph.alignment = .right
         let fileAttrs: [NSAttributedString.Key: Any] = [
             .font: Theme.smallFont,
-            .foregroundColor: fileMissing ? Theme.secondaryTextColor : Theme.accent,
+            .foregroundColor: fileMissing ? Theme.codeSecondaryTextColor : Theme.codeLinkColor,
             .paragraphStyle: paragraph
         ]
-        let fileWidth = boxRect.width - 12 - 80
-        let fileRect = NSRect(x: boxRect.maxX - 12 - fileWidth, y: headerBaselineY, width: fileWidth, height: 16)
-        (fileText as NSString).draw(with: fileRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: fileAttrs)
-        openButtonRect = fileRect
+        (fileText as NSString).draw(with: openButtonRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: fileAttrs)
     }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if !copyButtonRect.isEmpty, copyButtonRect.contains(point) {
+            performCopy()
+            return
+        }
         if !openButtonRect.isEmpty, openButtonRect.contains(point), let fileURL, !fileMissing {
             NSWorkspace.shared.open(fileURL)
             return
         }
+        if event.clickCount >= 2, !isEditing {
+            if isEditableCodeBlock {
+                let textPoint = codeTextView.convert(event.locationInWindow, from: nil)
+                let index = codeTextView.characterIndexForInsertion(at: textPoint)
+                actionDelegate?.rowDidRequestEnterInsert(nodeID, caretIndex: index)
+            } else {
+                actionDelegate?.rowDidRequestSelect(nodeID)
+            }
+            return
+        }
         actionDelegate?.rowDidRequestSelect(nodeID)
     }
+
+    // MARK: - Testing helpers
+
+    var copyButtonRectForTesting: NSRect { copyButtonRect }
+    var isShowingCopiedForTesting: Bool { isShowingCopied }
 }
 
 // MARK: - RawRowView
