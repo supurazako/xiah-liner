@@ -1,0 +1,212 @@
+# XiahLiner 設計メモ（v0.1.0）
+
+要件は [requirements.md](requirements.md) を参照。ここでは実装の構造と、判断したこと・後回しにしたことを記録する。
+
+## 1. 全体像
+
+```
+XiahLinerApp (実行ファイル: main.swift)
+   └─ XiahLinerUI      AppDelegate / MainWindowController / PaneController / SidebarViewController / StatusBarView
+        ├─ XiahLinerEditor   OutlineEditorView / NodeRowView / ImageAttachmentView / InlineRenderer / SyntaxHighlighter / Keymap / HelpPaneView
+        └─ XiahLinerCore     Node・OutlineDocument / MarkdownDocument / Workspace・DocumentSession / ImageReference / ImageCache / PathResolver / DocumentSearch
+```
+
+- Swift 5 言語モード（Swift 6.2 コンパイラ）、macOS 14 以上、外部依存なし。
+- UI は AppKit をプログラムから構築（Storyboard / XIB なし）。エディタは `NSTextView` + TextKit 1 の行ビュー方式。
+- `Package.swift` の 4 ターゲット + 3 テストターゲット。`scripts/bundle.sh` で `build/XiahLiner.app` を生成する。
+
+## 2. Core
+
+### 2.1 モデル（`Node.swift`）
+
+- `Node` は値型のツリー。`id: UUID`、`kind`（`.bullet(checkbox:)` / `.codeBlock(CodeBlock)` / `.raw(String)`）、`text`（インライン Markdown）、`children`、`isFolded`（表示状態）。
+- `OutlineDocument` はトップレベル `nodes: [Node]` と、パス（`[Int]`）・ID による検索、挿入、削除、`visibleNodes(under:)`（折りたたみとズームを反映した可視ノード列）、`lineage(of:)` などを提供。
+- 値型なので Undo はドキュメントのスナップショット、テストは `Equatable` 比較で書ける。
+
+### 2.2 Markdown 方言（`MarkdownDocument.swift`）
+
+- 正本は「2 スペースインデントの箇条書き」。チェックボックスは `- [ ]` / `- [x]`、ノード内改行は 2 スペース字下げの継続行。
+- コードブロックは親箇条書きの内容列（親のインデント + 2）にフェンスを置く。
+
+  ````markdown
+  - コード
+    ```swift file:../src/main.swift
+    let x = 1
+    ```
+  ````
+
+  info string の `file:<相対パス>` がライブ参照。スナップショットは本文に書き戻され、表示時は常にファイルを読む。
+- 画像は `![alt](URL)`、幅指定時は `<img src="URL" width="320" alt="alt">`。
+- 箇条書きでもフェンスでもない行は `.raw` ノードとしてそのまま保持（前後の空行は正規化）。知らない書式を壊さないための割り切りで、ラウンドトリップは「一度正規化したら安定する」ことをテストで保証している。
+- パーサは行ベースの自前実装。CommonMark 準拠は目指さない（編集対象のサブセットに絞り、往復可能性を優先）。
+
+### 2.3 ワークスペースとセッション（`Workspace.swift`）
+
+- `Workspace` はルートフォルダ。`documentRefs()`（`.md` 一覧、`assets/`・隠しフォルダは除外）、`folderTree()`（サイドバー用）、`createDocument`、`saveAsset`（`assets/` へ保存）。
+- URL は `realpath` で正規化（`/var` と `/private/var` の揺れ対策）。`Workspace.canonicalURL` を共通で使う。
+- `DocumentSession` は 1 ファイルの読み込み・デバウンス自動保存（0.4 秒）・アトミック書き込み・ライブ参照スナップショットの更新・外部変更の再読み込みを担当。
+- 外部変更は親ディレクトリを `DispatchSource` で監視し、0.15 秒後にファイル内容を比較。未保存の変更がなければ再読み込みして `onExternalReload` を呼ぶ。自分の書き込みは `lastSavedText` 比較で無視。
+- 初回起動時は `~/Documents/XiahLiner/welcome.md` を生成。`UserDefaults` の `workspacePath` でワークスペースを記憶する。
+
+### 2.4 パス解決（`PathResolver.swift`）
+
+- パスは `/work/article/主張/根拠1` の形。先頭から最長一致するドキュメント（相対パス、または一意なドキュメント名）を選び、残りをノードの表示タイトルで辿る。
+- ノードタイトルは完全一致（大文字小文字無視）を優先し、なければ一意な前方一致。`/` は `∕` に置換して表示。
+- 相対パスは現在のズーム範囲 → ドキュメントルート → ドキュメント名の順に解決。
+- `:cd` / `:e` / `:vsplit` の Tab 補完は `MainWindowController.completions(for:)` が全ドキュメント・全ノードのパスを列挙して前方一致で返す。
+
+### 2.5 画像（`ImageReference.swift`, `ImageCache.swift`）
+
+- `ImageReference.isLikelyImageURL` は http(s) かつ拡張子が画像（`webp` を含む）またはホストが `img.supurazako.com`。`imageURL(fromClipboardString:)` はクリップボードが単一の画像 URL のときだけ URL を返す。
+- `extract(from:)` が Markdown 画像と `<img>` タグを位置付きで抽出。`replacingWidth(of:with:in:)` で幅を書き換える。
+- `ImageCache` はメモリ + ディスク（`~/Library/Caches/com.supurazako.xiahliner/images/<sha256>.<ext>`）。同一 URL の同時リクエストは 1 回にまとめ、完了はメインスレッド。Content-Type が `image/*` または空のときだけデコードする。起動時に 30 日より古いキャッシュを削除。
+- ローカル画像は Markdown ファイルからの相対パスとして `NSImage(contentsOf:)` で読む（`assets/` のペースト画像など）。
+- デフォルト表示幅は自然幅と 520pt の小さい方。ドラッグで 60〜2400pt に変更でき、自然幅に近づけると `![alt](url)` に戻す。
+
+## 3. Editor（`XiahLinerEditor`）
+
+### 3.1 画面構成と描画
+
+- `OutlineEditorView` が `NSScrollView` + 反転キャンバスを持ち、可視ノードごとに `RowView` を 1 つ置く。レイアウトは手動（`layoutRow(x:y:width:) -> height`）で、幅変更・折りたたみ・テキスト変更・画像ロード時に `layoutRows()` を呼ぶ。
+- 行の種類:
+  - `BulletRowView`: 行頭マーカーを `draw(_:)` で描き、本文は `RowTextView`（`NSTextView` サブクラス）。画像は本文の下に `ImageAttachmentView` を縦に並べる。**マーカーは 1 ノードにつき 1 つ**で、同じ列（`indentX + 17.5`）に揃える: 子を持つノードは三角（開 = ▾ / 折りたたみ = ▸、クリックで開閉）、葉ノードはドット、タスクはチェックボックス。以前は三角とドットを横に並べていたが、冗長なので統一した。
+  - `CodeRowView`: 角丸背景・ヘッダ（言語 + `↗ file:...`）を描き、本文は読み取り専用 `NSTextView`。`file:` 付きなら `LiveFileWatcher` で親ディレクトリを監視して更新を反映。
+  - `RawRowView`: `.raw` ノードを等幅・二次色で表示。
+- 表示モード（NORMAL / VISUAL）では `InlineRenderer` がインライン Markdown を装飾済み `NSAttributedString` に変換（画像構文は取り除く）。INSERT 中は生の Markdown を等幅でない素の本文フォントで表示し、`textDidChange` ごとにドキュメントへ反映する。
+- 行の高さは `NSTextView.layoutManager.usedRect` から算出。空ノードは NORMAL では高さ 0、INSERT 中は 1 行分を確保する。
+- 現在行は薄いアクセント背景、VISUAL の選択範囲はより濃い背景で示す。
+- NORMAL モードでは現在行に **ブロックカーソル**（アクセント色の半透明矩形）を描く。位置は `NSTextView.layoutManager` の glyph 矩形から求め、行の `draw(_:)` でテキストの下に描く。空ノードでは本文の先頭に幅 8pt のカーソルを出す。VISUAL / INSERT 中は非表示。
+
+### 3.2 フォーカスとキーイベント
+
+- NORMAL / VISUAL では `OutlineEditorView` が first responder。`keyDown(with:)` でモーダルキーを処理する。
+- INSERT では現在行の `RowTextView` が first responder。`RowTextView.keyDown` が Return / Shift+Return / Tab / Esc / Cmd+Enter / Cmd+Z / Backspace（先頭）を横取りし、それ以外は `super.keyDown` に渡す（日本語 IME はそのまま動く）。
+- Esc は IME 変換中（`hasMarkedText()`）なら IME に渡し、そうでなければ NORMAL へ戻る。
+- プレフィックス（`z` `g` `d` `y` `Ctrl+w`）は `pendingKeys` に保持し、`Keymap.hints(forPrefix:)` の結果をデリゲート経由でステータスバーに表示する（which-key）。未定義キーは `未定義: \`zq\`（? でキー一覧）` と表示するだけ。`z` に続くキーは `za` `zo` `zc` `zM` `zR` `zm` `zr`（折りたたみ）と `zz`（現在のノードにズーム。リーフでもそのノードだけの表示になる）。
+- `OutlineEditorView.handlePrompt(kind:text:)` はコマンド / 検索プロンプトの確定を受け取る。`:vsplit` などで別ペインにフォーカスが移った場合は、そのフォーカスを奪い返さない。
+
+### 3.2.1 NORMAL モードのカーソル位置
+
+- 状態は `cursorColumn`（描画後テキストの UTF-16 オフセット）と `preferredColumn`（縦移動で記憶する希望列）。`j`/`k` などでノードを移ると `preferredColumn` を新しいノードの長さに丸めて使う。
+- ノード内の文字移動は `h` `l`（1 文字ずつ左右、端では止まる）と `w` `b` `e` `0` `^` `$`。木の移動は `H`（親ノードへ。親がズーム範囲外なら何もしない）と `L`（折りたたんでいればまず展開し、開いていれば最初の子へ）。折りたたみは `za` / `zo` / `zc` / `zM` / `zR` / `zm` / `zr`。単語境界は英数字と `_`、サロゲートペア（絵文字など）を単語文字、空白を区切りとして扱う簡易版（Vim の記号まとまり単位の厳密な仕様までは未対応）。
+- `InlineRenderer.renderMapping(_:)` が「描画後の文字 → 元の Markdown の UTF-16 オフセット」の対応表（`RenderMapping`）を返す。画像埋め込みは取り除かれ、`**` `*` `~~` `` ` `` やリンクの URL 部分は飛ばして、描画に残った文字だけが raw の連続区間に対応する。画像をまたぐプレーン文字列は連続区間に分割して記録する。
+  - `i` はカーソル上の文字の raw 先頭、`a` はその文字の raw 末尾（閉じ `**` の手前など）へキャレットを置く。
+  - `I` は描画後テキストの最初の空白以外、`A` は raw 末尾。
+  - INSERT を抜けるときはキャレットの raw オフセットを `renderedOffset(forRawOffset:)` で描画位置に戻し、Vim と同じく「最後に入力した文字（キャレットの 1 文字前）」にカーソルを置く。
+  - 行をダブルクリックしたときの挿入位置（描画後テキストの UTF-16 オフセット）も同じ対応表で raw に変換する。
+- INSERT 中はステータスバーの位置表示にキャレットの列（`· 5列`）を追加する。NORMAL では `3/12 (25%)` のノード位置のみ。
+
+### 3.2.2 INSERT モードを `jj` で抜ける
+
+- `RowTextView.keyDown` が直前のキーが素の `j` だったかを覚えておき、続けてもう一度 `j` が押されたら、キャレット直前の `j` を 1 文字削除し、2 文字目は入力せずに `rowTextViewDidRequestEscape` を呼ぶ。Shift+J や IME 変換中、矢印キーなどを挟んだ場合は発動しない。
+
+### 3.3 構造操作と Undo
+
+- 構造操作（新規作成・分割・字下げ・移動・削除・貼り付け・チェックボックス・画像リサイズ）は、操作前に `undoStack` へドキュメントのスナップショットを積む（上限 200）。`redoStack` は新しい操作でクリア。
+- INSERT 開始時にもスナップショットを積み、変更なしで終了したら取り除く。Enter でノードを分割したときは「分割前」のスナップショットが追加で積まれるため、Undo は「分割の取り消し」→「入力の取り消し」の順になる。
+- 折りたたみは表示状態なので Undo の対象外（`session.mutate` で保存だけスケジュールする）。
+- `Tab` / `Shift+Tab` は INSERT 中でも構造操作として実行し、キャレット位置を保ったまま同じ行の編集を続ける。
+
+### 3.4 検索
+
+- `/` でプロンプトを開き、`DocumentSearch.matchingNodeIDs` がドキュメント順にヒットしたノード ID を返す。ヒットが折りたたまれた祖先の下やズーム範囲外にあれば、祖先を展開し、必要ならズームをドキュメントルートへ戻してから移動する。
+- ハイライトは `InlineRenderer` が描画時に検索語で背景色を付ける。コードブロック内はハイライトせず、ノード単位の移動のみ。
+
+### 3.5 キー一覧の単一情報源（`Keymap.swift`）
+
+- `KeyHint`（キー・トークン列・タイトル・説明・カテゴリ）の配列が、which-key ヒント、`?` ヘルプ、`:` コマンド候補の元データ。キーを足すときは `Keymap.all` に追加し、`OutlineEditorView` のハンドラにも対応する分岐を足す。
+
+### 3.6 画像の表示と操作（`ImageAttachmentView`, `Lightbox`）
+
+- 非同期ロード完了時に `onLoaded` → エディタの再レイアウト。ロード中・失敗時はプレースホルダを描く（失敗時はクリックで再試行）。
+- 右端 18pt がリサイズハンドル。それ以外をクリックすると `ImageLightbox.show(image:title:parentWindow:)` を呼ぶ。
+- **モーダルビューア**: タイトルバーも ❌ ボタンもない borderless の `NSPanel`（`canBecomeKey = true`、level `.modalPanel`）を、親ウィンドウの child window としてそのスクリーン全体に重ねる。タイトル・ズーム率・操作ヒントはキャンバスに直接描く。
+  - 閉じる: どこでもシンプルクリック（ドラッグなしの mouseDown → mouseUp）、`Esc`、`Return`、`Space`。`acceptsFirstMouse` を true にして非アクティブ時でも 1 クリックで閉じられる。閉じると親ウィンドウへキーフォーカスを戻す（開く前の first responder を復元）。
+  - ズーム: ホイール / ピンチでポインタ位置を中心に拡大縮小（アンカー直下の画像点が動かないよう offset を補正）。`+` / `-` キー、`0` で全体表示に戻す。倍率は fit の 0.5 倍〜16 倍（fit が小さい巨大画像では fit×8 まで）。
+  - パン: 3pt 以上動かしたドラッグで画像を移動。画像が画面より小さいときは端から 48pt まで、大きいときは端 + 48pt までに制限。
+  - パネルは `LightboxController` が 1 枚だけ作って再利用する。開くたびに NSWindow を作って壊すと、AppKit のウィンドウアニメーションの解放周りで落ちることがあったため（`animationBehavior = .none` も設定）。追加で child window にすると level が親と同じ 0 に戻るので、`addChildWindow` の後で `.modalPanel` を再設定する。
+- 画像だけのノード（`![...](...)` のみ）は NORMAL で本文を空にして画像だけ表示する。
+
+### 3.7 ファイル・フォルダ作成（`:touch` / `:mkdir`）
+
+- FS メタファーに合わせて Unix 風のコマンド名にした。
+  - `:touch <path>`: ワークスペース内に新しい Markdown ドキュメントを作成する（中身は `- ` の空ノード 1 つ）。作成後はそのドキュメントを現在のペインで開く。既に存在する `.md` なら作成せず開くだけ。
+  - `:mkdir <path>`: ワークスペース内にフォルダを作成する（`createDirectory(withIntermediateDirectories: true)` で途中のフォルダも自動作成）。既に同名のフォルダがあれば「既に存在します」、同名のファイルがあれば「同じ名前のファイルがあります」と表示する。
+- パスはワークスペースルートからの相対パス（先頭の `/` は無視）。`.md` 拡張子は付けても付けなくてもよい（`.md` 以外の拡張子は拒否）。`.` / `..`、隠しフォルダ（`.` 始まり）、先頭が `assets` のパスは拒否する。
+- 成功したら `editorDidChangeWorkspace` デリゲートでサイドバーを再読み込みする。空フォルダも表示できるよう `Workspace.folderTree()` は空のフォルダも含めるよう変更した。
+- `:touch` は `delegate.editor(self, didRequestOpenDocument:created.url, nodeID: nil, in: self)` で新しいドキュメントを開く。既存のドキュメントを開くのと同じ経路（`DocumentSession` の作成 → `OutlineEditorView.load`）を通る。
+- `:` プロンプトの Tab 補完は `:touch` / `:mkdir` では既存のフォルダ（末尾に `/` を付ける）と、`:touch` では既存ドキュメントも候補にする。`Workspace.directoryPaths()` が `assets` と隠しフォルダを除いたフォルダ一覧を返す。
+
+### 3.8 ズームのモデル（Dynalist / Workflowy 型）
+
+> 当初は「ズームしたノードは表示せず、その子孫だけを表示する」実装にしていたが、それではズームの概念と合わないというフィードバックを受け、現在のモデルに変更した。
+
+- `OutlineDocument.visibleNodes(under: rootID)` は、`rootID` が指定されたとき **そのノード自身を depth 0 の先頭行として返し**、折りたたまれていなければ子孫を depth 1 以下に続ける。`rootID == nil` のときは従来どおり全トップレベルノードを返す。
+- ズームしたノード（ズームルート）は画面上に残り、選択・テキスト編集・チェックボックス・折りたたみ（`za` や行の三角クリック）ができる。ズーム直後はズームルート自身がカレントになる。
+- **リーフでもズームできる**。子がないノードをズームすると、そのノード 1 行だけのビューになる。`zz` は子の有無を問わずズームし、すでにそのノードにズーム中なら「すでにこのノードにズームしています」と表示する。
+- `zz` / `:cd <path>` / `:e <path>` はどれも `zoom(to:)` を通る。ズーム対象が折りたたまれていれば、子孫が見えるように展開してからズームする。
+- `-`（`zoomOut`）は 1 段上のビューへ戻り、直前のズームルートをカレントとして選択する。親が折りたたまれていれば展開してから表示する。
+- `H` は親ノードへ移動するが、**ズームルート上では親がビュー外にいるため `zoomOut` として働く**。`L` は折りたたんでいれば展開、開いていれば最初の子へ移動（ズームルートでも同じ）。
+- ズームルートに対する構造操作（ビュー内に兄弟がいないため、そのままでは扱いが壊れるもの）:
+  - `o` / `Enter`: 末尾に子ノードを追加。`O`: 先頭に子ノードを追加。INSERT 中にズームルートを編集中に `Enter` を押すと、左側のテキストはルートに残り、右側は新しい先頭の子ノードになる。
+  - `p` / `P`: 末尾 / 先頭の子として貼り付け。
+  - `Tab` / `Shift+Tab` / `J` / `K` / `dd` / `dj` / `dk`（VISUAL の `d` を含む）: ビュー外の兄弟に影響してしまうため拒否し、「ズーム中のルートノードは〜できません（- でズームアウト）」と表示する。
+  - INSERT 中の先頭 `Backspace`: ビュー外の前の兄弟と結合してしまうため何もしない。
+- 折りたたみ系（`zM` / `zR` / `zm` / `zr`）はズームルート自身も対象に含める（`zM` でルート 1 行だけになり、`zr` で開いていく）。
+- `revealAndSelectMatch`（検索）は、ズーム範囲外のヒットへ移動するときだけズームをドキュメントルートに戻す。ズームルート自身やその子孫は範囲内として扱う。
+
+## 4. UI シェル（`XiahLinerUI`）
+
+- `MainWindowController` がルートビューを持ち、**ステータスバーを下、その上をサイドバー（既定 220pt）+ 1pt の仕切り + 右領域** に手動フレームレイアウトで置く。右領域は `RightAreaView` で、上にタブバー（30pt）、下にペインコンテナを持つ。
+- サイドバーの折りたたみは `Cmd+Shift+B`（表示メニュー）、`:sidebar`、仕切り線のダブルクリックで切り替える。折りたたむとサイドバーと仕切りを隠して右領域を全幅にし、戻すと記憶していた幅（ドラッグで変更可能、150pt〜ウィンドウ幅−420pt）に復元する。外側の分割は `NSSplitView` ではなく手動レイアウトにした（`NSSplitView` の `setPosition(0)` / 隠しビューでの折りたたみが安定して効かなかったため）。仕切りは `SidebarDividerView` がドラッグとダブルクリックを処理する。
+  - ペイン領域の `NSSplitView` は `addSubview` を使うクラシック API。`addArrangedSubview` を使うと Auto Layout モードになり、固有幅を持たない分割ビューが 0 幅に潰れるため。
+  - ステータスバーは内部だけ Auto Layout。which-key やプロンプトの表示で高さが変わると `onContentHeightChange` → `layoutRoot()` で `mainArea` を縮める。
+- `PaneController` はパンくずバー（26pt）+ 内容（`OutlineEditorView` または `HelpPaneView`）。
+- サイドバーは `NSOutlineView`（`.sourceList`）。ドキュメント選択でアクティブなエディタペインに開く。
+- `StatusBarView` は which-key ボックス・プロンプト行・ステータス行（モードバッジ、カーソル位置、ヒント、メッセージ）を縦に持つ。カーソル位置は `OutlineEditorView.positionText`（`3/12 (25%)`、INSERT 中は `· 5列` 付き）を `didChangePosition` で受け取って更新する。プロンプトは `NSTextField` のフィールドエディタで、Enter / Esc / Tab をデリゲートで処理する。先頭の「:」ラベルと入力欄の文字は同じフォントサイズ（13pt）にして、`NSStackView.alignment = .firstBaseline` でベースラインを揃えている。
+- ヘルプペインは `?` / `:help` で右に追加され、フォーカスは奪わない。ヘルプ内で Esc を押すと閉じてエディタに戻る。`Ctrl+w` でヘルプペインにフォーカスを移すこともでき、そこから `:q` は使えない（エディタに戻ってから閉じる）。
+- メニュー: アプリ / ファイル（ワークスペースを開く、閉じる）/ 編集（元に戻す・やり直す・カット・コピー・ペースト・すべて選択）/ 表示（キー一覧、フルスクリーン）/ ウインドウ。
+- ウィンドウ位置はマウスカーソルのあるスクリーンを基準に中央寄せ（複数ディスプレイ対応）。フレームの自動保存はまだしない。
+
+### 4.1 タブ（ウィンドウレベル）
+
+- `TabState`（`TabBarView.swift`）が 1 つのタブを表す: 専用の `NSSplitView`、`panes`、`activePane`、`helpPane`。ウィンドウ全体で `tabs: [TabState]` と `activeTabIndex` を持ち、`panes` / `activePane` / `helpPane` / `paneSplitView` はアクティブタブへの計算プロパティで従来のペイン処理をそのまま使う。
+- 非アクティブタブの `splitView` はビュー階層から外して保持するだけなので、分割ペイン・ズーム位置・カレントノード・カーソル・Undo 履歴・ヘルプペインがタブごとに独立して保たれる。タブを切り替えると `installActiveTabView()` でアクティブタブの分割ビューを `paneContainer` に載せ替え、アクティブペインへフォーカスを戻す。開いていたプロンプト（`:` / `/`）はキャンセルする。
+- **タブバー（`TabBarView`）**: 上部 30pt。各タブはタイトル（ドキュメント名、ズーム中は `note › ノート` のようにルートノード名を付ける）と `×` ボタン、右端に `+` ボタン。クリックで選択、`×` で閉じる、`+` で新規タブ。タイトルが長い場合は切り詰め、タブが多いときは幅を縮めて収める。`activePane` がヘルプペインのときは「キー一覧」と表示する。
+- **キーボード / メニュー**: `AppDelegate` の「タブ」メニューに、新しいタブ `Cmd+T`、タブを閉じる `Cmd+W`（タブが 1 つなら `performClose:` でウインドウを閉じる）、次のタブ `Cmd+Shift+]`、前のタブ `Cmd+Shift+[`、タブ1〜9 `Cmd+1`〜`Cmd+9` を置く。ファイルメニューの「ウインドウを閉じる」は `Cmd+Shift+W` に変更。エディタからは `gt` / `gT`（`g` プレフィックス）、`:tabnew [path]` / `:tabclose` / `:tabnext` / `:tabprevious` がデリゲート経由で同じ処理を呼ぶ。
+- `:tabnew` は引数なしならアクティブなドキュメントとズーム位置を複製して開く（`:vsplit` のタブ版）。パス指定ならそのドキュメント / ノードを新しいタブで開く。`:tabclose` と `×` は最後の 1 つのタブを閉じない（メッセージを表示）。
+- `Cmd+T` 相当の処理は `MainWindowController.newTabFromMenu()`、`Cmd+W` は `closeTabOrWindowFromMenu()`、`Cmd+1..9` は `selectTabFromMenu(index:)` が担当し、テストからも同じ入口を呼ぶ。
+
+## 5. テスト
+
+- `XiahLinerCoreTests`（27 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット。
+- `XiahLinerEditorTests`（57 件）:
+  - `EditorKeyTests`（42 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）。
+  - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
+  - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。
+- `XiahLinerUITests`（14 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）を検証。
+- `XIAH_SNAPSHOT_PATH` を設定すると `testSnapshotWhenRequested` が `cacheDisplay` でウィンドウの PNG を書き出す（README の画像はこれで生成）。
+
+## 6. 判断の記録
+
+- **SwiftUI ではなく AppKit**: キーイベントと first responder を直接制御したかったため。SwiftUI を挟まず、ウィンドウ・サイドバー・ステータスバーも AppKit で書いている。
+- **行ごとの `NSTextView`**: 1 つの巨大なテキストビューでリッチテキストと画像を扱うより、ノード単位の構造操作・高さ計算・モーダルキー処理が単純になる。数百ノードまでは快適。1 万ノード規模を狙う場合は行ビューの再利用や仮想化が必要。
+- **TextKit 1**: TextKit 2 は `NSTextView` の一部 API がまだ過渡期で、`layoutManager.usedRect` による高さ計算が確実な TextKit 1 を選んだ。
+- **シンタックスハイライトは自前の正規表現**: 依存ゼロで十分見られる品質。Tree-sitter や Splash に差し替えられるよう `SyntaxHighlighter` に閉じ込めてある。
+- **Undo はスナップショット方式**: 実装が単純でバグが入りにくい。ノード数が大きくなったら差分ベースに置き換える余地がある。
+- **`:split` は左右分割**: 単一 `NSSplitView` では縦横混在を扱いにくいため、v0.1.0 では両コマンドとも左右分割にしている。上下分割はペインを再帰的な分割ツリーにする必要がある。
+- **カーソルは描画後テキスト基準**: NORMAL モードのカーソルは「見えている文字」の上に置き、INSERT へ入るときだけ `RenderMapping` で raw Markdown のオフセットに変換する。生の `**` や URL の上にカーソルが乗る不自然さを避けつつ、`a` で閉じ `**` の手前に正しく挿入できる。
+- **画像ビューアはモーダル一択**: タイトルバー付きのユーティリティウィンドウは ❌ を押さないと閉じられず体験が悪い、というフィードバックを受けて、❌ のない全画面モーダル（クリック / Esc で閉じる・ホイールでズーム・ドラッグでパン）に置き換えた。
+- **`h`/`l` はカーソル移動、木の移動は `H`/`L`**: 当初は `h`/`l` を折りたたみ・親子移動に割り当てていたが、「カーソル位置は `h`/`l` でも動かしたい」というフィードバックで、Vim 標準どおり 1 文字左右の移動に変更し、木の移動を `H`（親へ）/`L`（最初の子へ）へ移した。折りたたみは `za`/`zc`/`zo` に集約。
+- **ズームは「ノードをルートとして残す」方式**: 最初はズームしたノードを表示せず子孫だけを見せていたが、ズームの概念と違うという指摘を受けて、Dynalist / Workflowy と同じくズームしたノード自身を一番上の行に残す方式へ変更した（§3.8）。リーフもズームでき、ズームルート上の構造操作は子の追加を除き拒否する。
+
+## 7. 次にやるなら
+
+1. `:tutorial` 練習帳（`Keymap` の説明文をお題に使う）とヒントモード
+2. 上下分割（分割ツリー化）、折りたたみ状態・ペイン配置の永続化
+3. フル Vim 文法の拡充（テキストオブジェクト、カウント、`.` リピート、`ciw` など）
+4. パス参照・バックリンク（`[[/path]]`、ノード ID の Markdown 埋め込み）
+5. 画像のローカル固定（リモート画像を `assets/` にコピー）、ページ URL の `og:image` 対応
+6. ワークスペース全体検索（`:grep`）、HTML/PDF 書き出し、Marp 変換
+7. `img.supurazako.com` へのアップロード連携（URL スキームまたは API トークンを設定に持つ）
+8. 大規模ドキュメント向けの行仮想化・検索インデックス

@@ -1,0 +1,778 @@
+import AppKit
+import XiahLinerCore
+
+// MARK: - Shared types
+
+enum InsertCaret {
+    case start
+    case end
+    case index(Int)
+}
+
+protocol RowActionDelegate: AnyObject {
+    func rowDidRequestSelect(_ nodeID: UUID)
+    func rowDidRequestEnterInsert(_ nodeID: UUID, caretIndex: Int?)
+    func rowDidRequestToggleFold(_ nodeID: UUID)
+    func rowDidRequestToggleCheckbox(_ nodeID: UUID)
+    func rowDidRequestResizeImage(_ nodeID: UUID, image: EmbeddedImage, width: Int?)
+    func rowDidRequestRelayout()
+    func rowDidRequestTextChange(_ nodeID: UUID, text: String)
+    func rowTextViewDidInsertNewline(_ textView: RowTextView)
+    func rowTextViewDidRequestBackspaceAtStart(_ textView: RowTextView)
+    func rowTextViewDidRequestTab(_ textView: RowTextView, shift: Bool)
+    func rowTextViewDidRequestEscape(_ textView: RowTextView)
+    func rowTextViewDidRequestToggleCheckbox(_ textView: RowTextView)
+    func rowTextViewDidPaste(_ textView: RowTextView, pasteboard: NSPasteboard) -> Bool
+    func rowTextViewDidRequestUndo(_ textView: RowTextView)
+    func rowTextViewDidRequestRedo(_ textView: RowTextView)
+    func rowDidRequestOpenLightbox(_ image: NSImage, title: String)
+}
+
+/// Base class for the views that make up the visible outline. Rows use top-left coordinates.
+class RowView: NSView {
+    let nodeID: UUID
+    var visualSelected = false
+
+    init(nodeID: UUID) {
+        self.nodeID = nodeID
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var isFlipped: Bool { true }
+
+    func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat { 0 }
+    func setCurrent(_ isCurrent: Bool) {}
+    func setVisualSelected(_ selected: Bool) {
+        visualSelected = selected
+        needsDisplay = true
+    }
+    func beginEditing(caret: InsertCaret) {}
+    func refreshSearch(query: String?) {}
+}
+
+/// Measures an `NSTextView` for a fixed width and returns the required height.
+func sizeTextViewToFit(_ textView: NSTextView, width: CGFloat) -> CGFloat {
+    guard let layoutManager = textView.layoutManager, let container = textView.textContainer else { return 20 }
+    var frame = textView.frame
+    frame.size.width = width
+    textView.frame = frame
+    container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+    layoutManager.ensureLayout(for: container)
+    let used = layoutManager.usedRect(for: container)
+    return ceil(used.height)
+}
+
+// MARK: - RowTextView
+
+/// The text view used inside a bullet row. In INSERT mode it behaves like a small text editor,
+/// but keeps outliner shortcuts: Enter creates a node, Tab indents, Esc returns to NORMAL.
+public final class RowTextView: NSTextView, NSTextViewDelegate {
+
+    weak var actionDelegate: RowActionDelegate?
+    var nodeID: UUID?
+    /// Tracks a plain `j` keystroke so that `jj` in INSERT mode returns to NORMAL.
+    private var lastKeyWasPlainJ = false
+
+    static func make() -> RowTextView {
+        let view = RowTextView(frame: .zero)
+        view.configure()
+        return view
+    }
+
+    private func configure() {
+        isEditable = false
+        isSelectable = false
+        isRichText = false
+        importsGraphics = false
+        allowsUndo = false
+        drawsBackground = false
+        textContainerInset = .zero
+        textContainer?.lineFragmentPadding = 0
+        isVerticallyResizable = true
+        isHorizontallyResizable = false
+        minSize = .zero
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        usesFindBar = false
+        isFieldEditor = false
+        textContainer?.widthTracksTextView = true
+        textContainer?.heightTracksTextView = false
+        textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        delegate = self
+    }
+
+    public func textDidChange(_ notification: Notification) {
+        guard let nodeID else { return }
+        actionDelegate?.rowDidRequestTextChange(nodeID, text: string)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        // `jj` in INSERT mode returns to NORMAL, like Vim's `inoremap jj <Esc>`.
+        if mods.isEmpty, event.characters == "j", !hasMarkedText() {
+            if lastKeyWasPlainJ, let actionDelegate {
+                let selection = selectedRange()
+                let ns = string as NSString
+                if selection.length == 0,
+                   selection.location > 0,
+                   selection.location <= ns.length,
+                   ns.character(at: selection.location - 1) == 0x6A /* "j" */ {
+                    // Remove the first `j`; the second one is swallowed and INSERT ends.
+                    insertText("", replacementRange: NSRange(location: selection.location - 1, length: 1))
+                    lastKeyWasPlainJ = false
+                    actionDelegate.rowTextViewDidRequestEscape(self)
+                    return
+                }
+            }
+            lastKeyWasPlainJ = true
+        } else {
+            lastKeyWasPlainJ = false
+        }
+
+        if mods.contains(.command) {
+            let lower = event.charactersIgnoringModifiers?.lowercased()
+            if lower == "z" {
+                if mods.contains(.shift) {
+                    actionDelegate?.rowTextViewDidRequestRedo(self)
+                } else {
+                    actionDelegate?.rowTextViewDidRequestUndo(self)
+                }
+                return
+            }
+            if event.keyCode == 36 || event.keyCode == 76 {
+                actionDelegate?.rowTextViewDidRequestToggleCheckbox(self)
+                return
+            }
+            super.keyDown(with: event)
+            return
+        }
+
+        if mods.isEmpty || mods == .shift {
+            switch event.keyCode {
+            case 53: // Escape
+                if hasMarkedText() {
+                    // Let the Japanese IME cancel its conversion first.
+                    super.keyDown(with: event)
+                } else {
+                    actionDelegate?.rowTextViewDidRequestEscape(self)
+                }
+                return
+            case 36, 76: // Return / Enter
+                if mods.contains(.shift) {
+                    insertText("\n", replacementRange: selectedRange())
+                } else {
+                    actionDelegate?.rowTextViewDidInsertNewline(self)
+                }
+                return
+            case 48: // Tab
+                actionDelegate?.rowTextViewDidRequestTab(self, shift: mods.contains(.shift))
+                return
+            case 51: // Delete (Backspace)
+                let selection = selectedRange()
+                if mods.isEmpty, selection.location == 0, selection.length == 0 {
+                    actionDelegate?.rowTextViewDidRequestBackspaceAtStart(self)
+                    return
+                }
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func paste(_ sender: Any?) {
+        if let actionDelegate, actionDelegate.rowTextViewDidPaste(self, pasteboard: NSPasteboard.general) {
+            return
+        }
+        super.paste(sender)
+    }
+}
+
+// MARK: - BulletRowView
+
+final class BulletRowView: RowView {
+
+    private let textView = RowTextView.make()
+    private var imageViews: [ImageAttachmentView] = []
+
+    private weak var actionDelegate: RowActionDelegate?
+    private var node: Node = Node()
+    private var depth: Int = 0
+    private var isCurrent = false
+    private var isEditing = false
+    private var searchQuery: String?
+    private var baseDirectory: URL = URL(fileURLWithPath: "/")
+
+    private var indentX: CGFloat = 16
+    private var measuredTextHeight: CGFloat = 0
+    private var foldHitRect = NSRect.zero
+    private var checkboxHitRect = NSRect.zero
+    /// Rendered UTF-16 offset of the NORMAL-mode block cursor, or nil when the cursor is hidden.
+    private var cursorColumn: Int?
+    private var cursorRect = NSRect.zero
+
+    private let topPadding: CGFloat = 4
+    private let lineHeight: CGFloat = 22
+
+    /// Caret position (UTF-16 offset in the raw Markdown) while editing in INSERT mode.
+    var caretRawOffset: Int? {
+        isEditing ? textView.selectedRange().location : nil
+    }
+
+    /// Whether the NORMAL-mode block cursor is currently drawn on this row.
+    var isCursorVisibleForTesting: Bool {
+        cursorColumn != nil && !cursorRect.isEmpty
+    }
+
+    init(nodeID: UUID, delegate: RowActionDelegate) {
+        self.actionDelegate = delegate
+        super.init(nodeID: nodeID)
+        textView.nodeID = nodeID
+        textView.actionDelegate = delegate
+        addSubview(textView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    // MARK: Configuration
+
+    func configure(node: Node, depth: Int, isCurrent: Bool, isEditing: Bool, searchQuery: String?, baseDirectory: URL, cursorColumn: Int? = nil) {
+        self.node = node
+        self.depth = depth
+        self.isCurrent = isCurrent
+        self.isEditing = isEditing
+        self.searchQuery = searchQuery
+        self.baseDirectory = baseDirectory
+        self.cursorColumn = isEditing ? nil : cursorColumn
+        textView.nodeID = nodeID
+        textView.isEditable = isEditing
+        textView.isSelectable = isEditing
+        updateTextAppearance()
+        updateImages(text: node.text)
+        needsDisplay = true
+    }
+
+    /// Sets (or hides) the NORMAL-mode block cursor and recomputes its rectangle.
+    func setCursorColumn(_ column: Int?) {
+        if cursorColumn == column { return }
+        cursorColumn = column
+        updateCursorRect()
+        needsDisplay = true
+    }
+
+    private func updateCursorRect() {
+        guard let column = cursorColumn, !isEditing else {
+            cursorRect = .zero
+            return
+        }
+        let length = (textView.string as NSString).length
+        if length == 0 {
+            cursorRect = NSRect(x: textView.frame.minX - 1, y: topPadding, width: 8, height: 19)
+            return
+        }
+        guard let layoutManager = textView.layoutManager, let container = textView.textContainer else {
+            cursorRect = .zero
+            return
+        }
+        let clamped = min(max(column, 0), length - 1)
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: clamped)
+        guard glyphIndex < layoutManager.numberOfGlyphs else {
+            cursorRect = .zero
+            return
+        }
+        var rect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
+        if rect.height < 4 { rect.size.height = lineHeight }
+        if rect.width < 2 { rect.size.width = 8 }
+        cursorRect = NSRect(
+            x: textView.frame.minX + rect.minX - 1,
+            y: textView.frame.minY + rect.minY,
+            width: max(rect.width + 1, 8),
+            height: max(rect.height, 18)
+        )
+    }
+
+    private func updateTextAppearance() {
+        if isEditing {
+            textView.string = node.text
+            let attributes = InlineRenderer.editingAttributes()
+            textView.typingAttributes = attributes
+            textView.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: (textView.string as NSString).length))
+        } else {
+            let rendered = InlineRenderer.render(
+                node.text,
+                isChecked: node.checkbox == true,
+                searchQuery: searchQuery
+            )
+            textView.textStorage?.setAttributedString(rendered)
+        }
+        textView.needsDisplay = true
+    }
+
+    private func updateImages(text: String) {
+        let images = ImageReference.extract(from: text)
+        let newSignature = images.map { "\($0.source)|\($0.width ?? -1)|\($0.alt)" }
+        let oldSignature = imageViews.map { "\($0.image.source)|\($0.image.width ?? -1)|\($0.image.alt)" }
+        guard newSignature != oldSignature else { return }
+
+        for view in imageViews { view.removeFromSuperview() }
+        imageViews.removeAll()
+        for image in images {
+            let view = ImageAttachmentView(image: image, baseDirectory: baseDirectory)
+            view.onResize = { [weak self] width in
+                guard let self else { return }
+                self.actionDelegate?.rowDidRequestResizeImage(self.nodeID, image: image, width: width)
+            }
+            view.onOpen = { [weak self] loaded, title in
+                self?.actionDelegate?.rowDidRequestOpenLightbox(loaded, title: title)
+            }
+            view.onLoaded = { [weak self] in
+                self?.actionDelegate?.rowDidRequestRelayout()
+            }
+            addSubview(view)
+            imageViews.append(view)
+        }
+    }
+
+    override func refreshSearch(query: String?) {
+        guard searchQuery != query else { return }
+        searchQuery = query
+        if !isEditing { updateTextAppearance() }
+    }
+
+    /// Called on every keystroke in INSERT mode so images embedded in the text appear immediately.
+    func refreshImages(for text: String) {
+        node.text = text
+        updateImages(text: text)
+    }
+
+    override func setCurrent(_ isCurrent: Bool) {
+        self.isCurrent = isCurrent
+        needsDisplay = true
+    }
+
+    // MARK: Editing
+
+    override func beginEditing(caret: InsertCaret) {
+        isEditing = true
+        cursorColumn = nil
+        cursorRect = .zero
+        needsDisplay = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        updateTextAppearance()
+        window?.makeFirstResponder(textView)
+        let length = (textView.string as NSString).length
+        let location: Int
+        switch caret {
+        case .start: location = 0
+        case .end: location = length
+        case .index(let index): location = min(max(index, 0), length)
+        }
+        textView.setSelectedRange(NSRange(location: location, length: 0))
+        textView.scrollRangeToVisible(NSRange(location: location, length: 0))
+    }
+
+    // MARK: Layout
+
+    override func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        indentX = 16 + CGFloat(depth) * 22
+        let contentX = indentX + 28
+        let contentWidth = max(100, width - contentX - 16)
+
+        var textHeight: CGFloat = 0
+        if isEditing || !textView.string.isEmpty {
+            let measured = sizeTextViewToFit(textView, width: contentWidth)
+            textHeight = max(measured, lineHeight)
+        }
+        measuredTextHeight = textHeight
+        textView.isHidden = textHeight == 0
+        textView.frame = NSRect(x: contentX, y: topPadding, width: contentWidth, height: max(textHeight, 1))
+
+        var cursorY = topPadding + textHeight
+        if !imageViews.isEmpty {
+            if textHeight > 0 { cursorY += 6 }
+            for imageView in imageViews {
+                let height = imageView.height(forMaxWidth: contentWidth)
+                let imageWidth = imageView.displayWidth(forMaxWidth: contentWidth)
+                imageView.frame = NSRect(x: contentX, y: cursorY, width: imageWidth, height: height)
+                cursorY += height + 6
+            }
+            cursorY -= 6
+        }
+
+        let hasChildren = !node.children.isEmpty
+        // The fold triangle / dot / checkbox all share the same marker column (centered at indentX + 17.5).
+        foldHitRect = hasChildren ? NSRect(x: indentX + 5, y: 1, width: 25, height: 24) : .zero
+        checkboxHitRect = node.checkbox != nil ? NSRect(x: indentX + 5, y: 3, width: 24, height: 24) : .zero
+
+        updateCursorRect()
+        return cursorY + topPadding
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        if visualSelected {
+            Theme.visualRowBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+        } else if isCurrent {
+            Theme.currentRowBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+        }
+
+        // NORMAL-mode block cursor, drawn underneath the text view.
+        if !cursorRect.isEmpty {
+            Theme.accent.withAlphaComponent(0.32).setFill()
+            NSBezierPath(roundedRect: cursorRect, xRadius: 2, yRadius: 2).fill()
+        }
+
+        let hasChildren = !node.children.isEmpty
+        let markerCenter = NSPoint(x: indentX + 17.5, y: topPadding + 10.5)
+
+        if let checked = node.checkbox {
+            let box = NSRect(x: indentX + 11, y: topPadding + 4, width: 13, height: 13)
+            let path = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+            if checked {
+                Theme.accent.setFill()
+                path.fill()
+                let check = NSBezierPath()
+                check.move(to: NSPoint(x: box.minX + 3, y: box.minY + 6.6))
+                check.line(to: NSPoint(x: box.minX + 5.4, y: box.minY + 9.0))
+                check.line(to: NSPoint(x: box.minX + 10.0, y: box.minY + 3.8))
+                check.lineWidth = 1.8
+                check.lineCapStyle = .round
+                check.lineJoinStyle = .round
+                NSColor.white.setStroke()
+                check.stroke()
+            } else {
+                path.lineWidth = 1.4
+                Theme.secondaryTextColor.setStroke()
+                path.stroke()
+            }
+        } else if hasChildren {
+            // One marker per node: nodes with children show only a triangle (down = open, right = folded).
+            let path = NSBezierPath()
+            if node.isFolded {
+                path.move(to: NSPoint(x: markerCenter.x - 2.5, y: markerCenter.y - 4.5))
+                path.line(to: NSPoint(x: markerCenter.x + 3.5, y: markerCenter.y))
+                path.line(to: NSPoint(x: markerCenter.x - 2.5, y: markerCenter.y + 4.5))
+            } else {
+                path.move(to: NSPoint(x: markerCenter.x - 4.5, y: markerCenter.y - 2.5))
+                path.line(to: NSPoint(x: markerCenter.x + 4.5, y: markerCenter.y - 2.5))
+                path.line(to: NSPoint(x: markerCenter.x, y: markerCenter.y + 3.5))
+            }
+            path.close()
+            (isCurrent ? Theme.accent : Theme.secondaryTextColor).setFill()
+            path.fill()
+        } else {
+            // Leaf nodes show only a dot in the same column.
+            let radius: CGFloat = 2.6
+            let dot = NSBezierPath(ovalIn: NSRect(x: markerCenter.x - radius, y: markerCenter.y - radius, width: radius * 2, height: radius * 2))
+            (isCurrent ? Theme.accent : Theme.tertiaryTextColor).setFill()
+            dot.fill()
+        }
+    }
+
+    // MARK: Mouse
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if !foldHitRect.isEmpty, foldHitRect.contains(point) {
+            actionDelegate?.rowDidRequestToggleFold(nodeID)
+            return
+        }
+        if !checkboxHitRect.isEmpty, checkboxHitRect.contains(point) {
+            actionDelegate?.rowDidRequestToggleCheckbox(nodeID)
+            return
+        }
+        if event.clickCount >= 2, !textView.isHidden {
+            let textPoint = textView.convert(event.locationInWindow, from: nil)
+            let index = textView.characterIndexForInsertion(at: textPoint)
+            actionDelegate?.rowDidRequestEnterInsert(nodeID, caretIndex: index)
+            return
+        }
+        actionDelegate?.rowDidRequestSelect(nodeID)
+    }
+}
+
+// MARK: - CodeRowView
+
+final class CodeRowView: RowView {
+
+    private weak var actionDelegate: RowActionDelegate?
+    private let session: DocumentSession
+    private let codeTextView = NSTextView(frame: .zero)
+
+    private var block = Node.CodeBlock()
+    private var depth: Int = 0
+    private var content: String = ""
+    private var fileURL: URL?
+    private var fileMissing = false
+    private var watcher: LiveFileWatcher?
+
+    private var boxRect = NSRect.zero
+    private var openButtonRect = NSRect.zero
+    private var headerBaselineY: CGFloat = 0
+    private var contentX: CGFloat = 0
+
+    init(nodeID: UUID, delegate: RowActionDelegate, session: DocumentSession) {
+        self.actionDelegate = delegate
+        self.session = session
+        super.init(nodeID: nodeID)
+        configureCodeTextView()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    deinit {
+        watcher = nil
+    }
+
+    private func configureCodeTextView() {
+        codeTextView.isEditable = false
+        codeTextView.isSelectable = false
+        codeTextView.isRichText = false
+        codeTextView.drawsBackground = false
+        codeTextView.textContainerInset = .zero
+        codeTextView.textContainer?.lineFragmentPadding = 0
+        codeTextView.isVerticallyResizable = true
+        codeTextView.isHorizontallyResizable = false
+        codeTextView.minSize = .zero
+        codeTextView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        codeTextView.textContainer?.widthTracksTextView = true
+        codeTextView.textContainer?.heightTracksTextView = false
+        codeTextView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        addSubview(codeTextView)
+    }
+
+    func configure(node: Node, depth: Int) {
+        guard case .codeBlock(let block) = node.kind else { return }
+        self.block = block
+        self.depth = depth
+
+        if let path = block.filePath, !path.isEmpty {
+            let baseDirectory = session.url.deletingLastPathComponent()
+            let url = URL(fileURLWithPath: path, relativeTo: baseDirectory).standardizedFileURL
+            fileURL = url
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                content = text.trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
+                fileMissing = false
+            } else {
+                content = block.content
+                fileMissing = true
+            }
+            watcher = LiveFileWatcher(url: url) { [weak self] in
+                self?.reloadFromDisk()
+            }
+        } else {
+            fileURL = nil
+            fileMissing = false
+            content = block.content
+            watcher = nil
+        }
+        updateCodeText()
+        needsDisplay = true
+    }
+
+    private func updateCodeText() {
+        let highlighted = SyntaxHighlighter.highlight(code: content, language: block.language)
+        codeTextView.textStorage?.setAttributedString(highlighted)
+        codeTextView.needsDisplay = true
+    }
+
+    private func reloadFromDisk() {
+        guard let fileURL else { return }
+        if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
+            let newContent = text.trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
+            let wasMissing = fileMissing
+            fileMissing = false
+            if newContent != content {
+                content = newContent
+                updateCodeText()
+                needsDisplay = true
+                actionDelegate?.rowDidRequestRelayout()
+            } else if wasMissing {
+                needsDisplay = true
+            }
+        } else if !fileMissing {
+            fileMissing = true
+            needsDisplay = true
+        }
+    }
+
+    // MARK: Layout
+
+    override func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        contentX = 16 + CGFloat(depth) * 22 + 4
+        let boxWidth = max(140, width - contentX - 16)
+        let innerPadding: CGFloat = 12
+        let headerTop: CGFloat = 8
+        let headerHeight: CGFloat = 16
+        let codeTop = headerTop + headerHeight + 5
+        let codeWidth = boxWidth - innerPadding * 2
+
+        var codeHeight = sizeTextViewToFit(codeTextView, width: codeWidth)
+        if content.isEmpty {
+            codeHeight = 18
+        }
+        codeHeight = max(codeHeight, 18)
+        codeTextView.frame = NSRect(x: contentX + innerPadding, y: codeTop, width: codeWidth, height: codeHeight)
+
+        headerBaselineY = headerTop
+        let totalHeight = codeTop + codeHeight + 10
+        boxRect = NSRect(x: contentX, y: 2, width: boxWidth, height: totalHeight - 4)
+        return totalHeight
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: boxRect, xRadius: 7, yRadius: 7)
+        Theme.codeBackground.setFill()
+        path.fill()
+        NSColor.separatorColor.withAlphaComponent(0.5).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+
+        // Header: language on the left, file reference on the right.
+        let languageText = block.language.isEmpty ? "code" : block.language
+        let languageAttrs: [NSAttributedString.Key: Any] = [
+            .font: Theme.smallBoldFont,
+            .foregroundColor: Theme.secondaryTextColor
+        ]
+        let languagePoint = NSPoint(x: boxRect.minX + 12, y: headerBaselineY)
+        (languageText as NSString).draw(at: languagePoint, withAttributes: languageAttrs)
+
+        guard let path = block.filePath, !path.isEmpty else {
+            openButtonRect = .zero
+            return
+        }
+        var suffix = ""
+        if fileMissing { suffix = "（見つかりません・スナップショット表示）" }
+        let fileText = "↗ \(path)\(suffix)"
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingMiddle
+        paragraph.alignment = .right
+        let fileAttrs: [NSAttributedString.Key: Any] = [
+            .font: Theme.smallFont,
+            .foregroundColor: fileMissing ? Theme.secondaryTextColor : Theme.accent,
+            .paragraphStyle: paragraph
+        ]
+        let fileWidth = boxRect.width - 12 - 80
+        let fileRect = NSRect(x: boxRect.maxX - 12 - fileWidth, y: headerBaselineY, width: fileWidth, height: 16)
+        (fileText as NSString).draw(with: fileRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: fileAttrs)
+        openButtonRect = fileRect
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if !openButtonRect.isEmpty, openButtonRect.contains(point), let fileURL, !fileMissing {
+            NSWorkspace.shared.open(fileURL)
+            return
+        }
+        actionDelegate?.rowDidRequestSelect(nodeID)
+    }
+}
+
+// MARK: - RawRowView
+
+final class RawRowView: RowView {
+
+    private weak var actionDelegate: RowActionDelegate?
+    private let textView = NSTextView(frame: .zero)
+    private var depth: Int = 0
+
+    init(nodeID: UUID, delegate: RowActionDelegate) {
+        self.actionDelegate = delegate
+        super.init(nodeID: nodeID)
+        textView.isEditable = false
+        textView.isSelectable = false
+        textView.isRichText = false
+        textView.drawsBackground = false
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.heightTracksTextView = false
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        addSubview(textView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func configure(node: Node, depth: Int) {
+        self.depth = depth
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Theme.codeFont,
+            .foregroundColor: Theme.secondaryTextColor,
+            .paragraphStyle: paragraph
+        ]
+        textView.textStorage?.setAttributedString(NSAttributedString(string: node.text, attributes: attributes))
+    }
+
+    override func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let contentX = 16 + CGFloat(depth) * 22 + 4
+        let contentWidth = max(100, width - contentX - 16)
+        let height = max(sizeTextViewToFit(textView, width: contentWidth), 18)
+        textView.frame = NSRect(x: contentX, y: 4, width: contentWidth, height: height)
+        return height + 8
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        actionDelegate?.rowDidRequestSelect(nodeID)
+    }
+}
+
+// MARK: - LiveFileWatcher
+
+/// Watches the directory that contains a file and calls `onChange` on the main thread
+/// when something in that directory is written (used by live code-file references).
+final class LiveFileWatcher {
+    private var source: DispatchSourceFileSystemObject?
+
+    init?(url: URL, onChange: @escaping () -> Void) {
+        let directory = url.deletingLastPathComponent()
+        let fd = open(directory.path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete, .extend, .attrib],
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        source.setEventHandler {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                onChange()
+            }
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        source.resume()
+        self.source = source
+    }
+
+    deinit {
+        source?.cancel()
+    }
+}

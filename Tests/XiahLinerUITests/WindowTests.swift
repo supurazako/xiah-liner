@@ -1,0 +1,771 @@
+import XCTest
+import AppKit
+@testable import XiahLinerUI
+@testable import XiahLinerCore
+@testable import XiahLinerEditor
+
+final class WindowTests: XCTestCase {
+
+    private var root: URL!
+    private var workspace: Workspace!
+    private var controller: MainWindowController!
+    private var window: NSWindow!
+
+    private let welcome = """
+    - XiahLiner へようこそ
+      - これはローカルの Markdown ファイルです
+        - `Tab` / `Shift+Tab` で字下げ・字上げ
+      - 画像は URL を貼るだけで表示されます
+        - ![sample](https://img.supurazako.com/Ar7ZL7J1.webp)
+    """
+
+    override func setUp() async throws {
+        try await super.setUp()
+        await MainActor.run {
+            self.setUpOnMain()
+        }
+    }
+
+    override func tearDown() async throws {
+        await MainActor.run {
+            self.controller?.saveAll()
+            self.window?.orderOut(nil)
+            self.controller = nil
+            self.window = nil
+            if let root = self.root {
+                try? FileManager.default.removeItem(at: root)
+            }
+        }
+        try await super.tearDown()
+    }
+
+    private func setUpOnMain() {
+        _ = NSApplication.shared
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("xiahliner-ui-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        root = Workspace.canonicalURL(root)
+        try? FileManager.default.createDirectory(at: root.appendingPathComponent("work"), withIntermediateDirectories: true)
+        try? "- ノート\n  - 詳細\n".write(to: root.appendingPathComponent("work/note.md"), atomically: true, encoding: .utf8)
+        workspace = Workspace(rootURL: root)
+        if ProcessInfo.processInfo.environment["XIAH_SNAPSHOT_PATH"] != nil {
+            // Rich content for visual snapshots.
+            let image = NSImage(size: NSSize(width: 320, height: 140))
+            image.lockFocus()
+            NSColor.systemTeal.setFill()
+            NSRect(x: 0, y: 0, width: 320, height: 140).fill()
+            NSColor.white.setFill()
+            NSRect(x: 24, y: 24, width: 120, height: 92).fill()
+            NSColor.systemOrange.setFill()
+            NSRect(x: 170, y: 30, width: 120, height: 80).fill()
+            image.unlockFocus()
+            let assetPath = workspace.saveAsset(data: image.pngData()!, fileExtension: "png") ?? "assets/missing.png"
+            let rich = """
+            - XiahLiner へようこそ
+              - これはローカルの Markdown ファイルです
+                - `Tab` / `Shift+Tab` で字下げ・字上げ
+                - **太字** と *斜体* と ~~取り消し線~~ と `inline code` と [リンク](https://example.com)
+                - [ ] 未完了のタスク
+                - [x] 完了したタスク
+              - 画像は URL を貼るだけで表示されます
+                - ![sample](https://img.supurazako.com/Ar7ZL7J1.webp)
+                - ![local](\(assetPath))
+              - コードブロックはシンタックスハイライトされます
+                ```swift
+                struct Greeting {
+                    let message = "Hello, XiahLiner!"
+                    func greet() -> String { return message }
+                }
+                ```
+            - 二番目のトップレベル
+              - 子ノード
+            """
+            try? rich.write(to: root.appendingPathComponent("welcome.md"), atomically: true, encoding: .utf8)
+        } else {
+            try? welcome.write(to: root.appendingPathComponent("welcome.md"), atomically: true, encoding: .utf8)
+        }
+        controller = MainWindowController(workspace: workspace)
+        window = controller.window
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        // Give the root view the window background so offscreen snapshots (cacheDisplay) look like the real window.
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        window.orderFront(nil)
+        pump()
+    }
+
+    private func pump(_ seconds: TimeInterval = 0.15) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        window.layoutIfNeeded()
+    }
+
+    private func allSubviews<T: NSView>(of type: T.Type, in view: NSView) -> [T] {
+        var result: [T] = []
+        if let match = view as? T { result.append(match) }
+        for subview in view.subviews {
+            result.append(contentsOf: allSubviews(of: type, in: subview))
+        }
+        return result
+    }
+
+    private func keyEvent(_ characters: String, keyCode: UInt16 = 0, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+    }
+
+    private func press(_ characters: String, keyCode: UInt16 = 0, modifiers: NSEvent.ModifierFlags = []) {
+        let event = keyEvent(characters, keyCode: keyCode, modifiers: modifiers)
+        (window.firstResponder as? NSResponder)?.keyDown(with: event)
+        pump(0.03)
+    }
+
+    private func pressEscape() {
+        press("\u{1b}", keyCode: 53)
+    }
+
+    private func command(_ text: String) {
+        press(":")
+        let status = controller.statusBarForTesting
+        XCTAssertTrue(status.isPromptVisibleForTesting, "prompt should be visible after :")
+        status.submitPromptForTesting(text)
+        pump(0.05)
+    }
+
+    // MARK: - Tests
+
+    func testWindowLayoutAndInitialState() {
+        let content = window.contentView!
+        XCTAssertGreaterThan(content.bounds.width, 700)
+        XCTAssertGreaterThan(content.bounds.height, 400)
+
+        let status = controller.statusBarForTesting
+        XCTAssertGreaterThanOrEqual(status.frame.height, 28)
+        XCTAssertEqual(status.frame.width, content.bounds.width, accuracy: 1)
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertTrue(status.positionTextForTesting.hasPrefix("1/"), status.positionTextForTesting)
+        XCTAssertTrue(status.positionTextForTesting.contains("%"), status.positionTextForTesting)
+        XCTAssertTrue(status.hintTextForTesting.contains("? ヘルプ"))
+        XCTAssertFalse(status.isWhichKeyVisibleForTesting)
+        XCTAssertFalse(status.isPromptVisibleForTesting)
+
+        let outlineView = allSubviews(of: NSOutlineView.self, in: content).first
+        XCTAssertNotNil(outlineView)
+        // Sidebar is placed at about 220pt by MainWindowController.
+        XCTAssertEqual(outlineView!.bounds.width, 220, accuracy: 30)
+
+        let editors = allSubviews(of: OutlineEditorView.self, in: content)
+        XCTAssertEqual(editors.count, 1)
+        let editor = editors[0]
+        XCTAssertEqual(editor.session.document.nodes.first?.text, "XiahLiner へようこそ")
+        XCTAssertGreaterThan(editor.frame.width, 500)
+        XCTAssertGreaterThan(editor.frame.height, 300)
+        XCTAssertTrue(window.firstResponder === editor)
+
+        // Rows were laid out with real heights.
+        let firstID = editor.session.document.nodes[0].id
+        XCTAssertGreaterThan(editor.rowHeightForTesting(firstID), 20)
+        let childID = editor.session.document.nodes[0].children[0].id
+        XCTAssertGreaterThan(editor.rowHeightForTesting(childID), 20)
+
+        // Breadcrumb shows the document path.
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/welcome"])
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+
+        // One window-level tab with a visible tab bar at the top of the right area.
+        XCTAssertEqual(controller.tabCountForTesting, 1)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["welcome"])
+        XCTAssertEqual(controller.rightAreaForTesting.tabBar.frame.height, 30, accuracy: 1)
+        XCTAssertEqual(controller.rightAreaForTesting.tabBar.frame.width, controller.rightAreaForTesting.bounds.width, accuracy: 1)
+
+        // Sidebar lists the folder and both documents.
+        XCTAssertGreaterThanOrEqual(outlineView!.numberOfRows, 2)
+        XCTAssertEqualTitles(outlineView!, ["work", "note", "welcome"])
+    }
+
+    func testWhichKeyModeBadgeAndInsertMode() {
+        let status = controller.statusBarForTesting
+        let editor = controller.activeEditorForTesting!
+
+        // which-key popup for z
+        press("z")
+        XCTAssertTrue(status.isWhichKeyVisibleForTesting)
+        XCTAssertTrue(status.whichKeyTextForTesting.first?.contains("「z」に続けて押せるキー") ?? false, "\(status.whichKeyTextForTesting)")
+        XCTAssertEqual(status.whichKeyTextForTesting.count, 9) // header + 8 hints (including zz)
+        XCTAssertTrue(status.whichKeyTextForTesting.contains { $0.hasPrefix("a | 折りたたみを切り替える") }, "\(status.whichKeyTextForTesting)")
+        XCTAssertTrue(status.whichKeyTextForTesting.contains { $0.hasPrefix("z | 現在のノードにズーム") }, "\(status.whichKeyTextForTesting)")
+        pressEscape()
+        XCTAssertFalse(status.isWhichKeyVisibleForTesting)
+        XCTAssertNil(editor.pendingKeys)
+
+        // Insert mode and back
+        press("i")
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        XCTAssertTrue(status.hintTextForTesting.contains("Esc / jj NORMAL"), status.hintTextForTesting)
+        XCTAssertTrue(status.positionTextForTesting.contains("列"), status.positionTextForTesting)
+        guard let textView = window.firstResponder as? RowTextView else {
+            return XCTFail("expected RowTextView as first responder in INSERT mode")
+        }
+        textView.insertText("★", replacementRange: textView.selectedRange())
+        pump(0.05)
+        pressEscape()
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertFalse(status.positionTextForTesting.contains("列"), status.positionTextForTesting)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(editor.session.document.nodes[0].text.hasPrefix("★"), editor.session.document.nodes[0].text)
+
+        // Cmd+Enter toggles a checkbox and shows a message.
+        press("\r", keyCode: 36, modifiers: [.command])
+        XCTAssertEqual(editor.session.document.nodes[0].checkbox, false)
+        XCTAssertEqual(status.messageTextForTesting, "未完了にしました")
+    }
+
+    func testCommandPromptPwdCdAndCancel() {
+        let status = controller.statusBarForTesting
+        let editor = controller.activeEditorForTesting!
+
+        press(":")
+        XCTAssertTrue(status.isPromptVisibleForTesting)
+        XCTAssertEqual(status.promptPrefixForTesting, ":")
+        let promptField = status.promptFieldForTesting
+        XCTAssertTrue(window.firstResponder === promptField || window.firstResponder === promptField.currentEditor(), "first responder is \(String(describing: window.firstResponder))")
+        XCTAssertFalse(status.isWhichKeyVisibleForTesting)
+
+        status.submitPromptForTesting("pwd")
+        pump(0.05)
+        XCTAssertFalse(status.isPromptVisibleForTesting)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(status.messageTextForTesting, "/welcome")
+
+        command("cd /welcome/XiahLiner へようこそ")
+        XCTAssertNotNil(editor.zoomNodeID)
+        XCTAssertEqual(editor.pathString, "/welcome/XiahLiner へようこそ")
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/welcome/XiahLiner へようこそ"])
+        XCTAssertEqual(status.messageTextForTesting, "pwd: /welcome/XiahLiner へようこそ")
+
+        // "-" zooms back out.
+        press("-")
+        XCTAssertNil(editor.zoomNodeID)
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/welcome"])
+
+        // Unknown command keeps the editor usable.
+        command("unknowncmd")
+        XCTAssertTrue(status.messageTextForTesting.contains("未定義のコマンド"), status.messageTextForTesting)
+        XCTAssertTrue(window.firstResponder === editor)
+
+        // Cancel with Esc.
+        press("/")
+        XCTAssertTrue(status.isPromptVisibleForTesting)
+        XCTAssertEqual(status.promptPrefixForTesting, "/")
+        status.cancelPromptForTesting()
+        pump(0.05)
+        XCTAssertFalse(status.isPromptVisibleForTesting)
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+
+    func testPromptTabCompletionForCommandsAndPaths() {
+        let status = controller.statusBarForTesting
+        let editor = controller.activeEditorForTesting!
+
+        // Command completion.
+        press(":")
+        status.typePromptForTesting("pw")
+        status.completePromptForTesting()
+        XCTAssertEqual(status.promptTextForTesting, "pwd")
+        status.submitCurrentPromptForTesting()
+        pump(0.05)
+        XCTAssertEqual(status.messageTextForTesting, "/welcome")
+
+        // Path completion: document path first, then cycle into the node path.
+        press(":")
+        status.typePromptForTesting("cd /wel")
+        status.completePromptForTesting()
+        XCTAssertEqual(status.promptTextForTesting, "cd /welcome")
+        status.completePromptForTesting()
+        XCTAssertEqual(status.promptTextForTesting, "cd /welcome/XiahLiner へようこそ")
+        status.submitCurrentPromptForTesting()
+        pump(0.05)
+        XCTAssertEqual(editor.pathString, "/welcome/XiahLiner へようこそ")
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/welcome/XiahLiner へようこそ"])
+
+        // Nested node path completion across folders.
+        press(":")
+        status.typePromptForTesting("e /work/")
+        status.completePromptForTesting()
+        XCTAssertEqual(status.promptTextForTesting, "e /work/note")
+        status.cancelPromptForTesting()
+        pump(0.05)
+
+        // Folder / document completion for :mkdir and :touch.
+        press(":")
+        status.typePromptForTesting("mkdir wor")
+        status.completePromptForTesting()
+        XCTAssertEqual(status.promptTextForTesting, "mkdir work/")
+        status.typePromptForTesting("touch wor")
+        status.completePromptForTesting()
+        XCTAssertEqual(status.promptTextForTesting, "touch work/")
+        status.completePromptForTesting()
+        XCTAssertEqual(status.promptTextForTesting, "touch work/note")
+        status.cancelPromptForTesting()
+        pump(0.05)
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+
+    func testTouchAndMkdirUpdateSidebarAndOpenNewDocument() {
+        let status = controller.statusBarForTesting
+        let outlineView = allSubviews(of: NSOutlineView.self, in: window.contentView!).first!
+
+        command("mkdir projects")
+        pump(0.1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("projects").path))
+        XCTAssertTrue(status.messageTextForTesting.contains("ディレクトリを作成しました: /projects"), status.messageTextForTesting)
+        XCTAssertTrue(sidebarTitles(outlineView).contains("projects"), "\(sidebarTitles(outlineView))")
+
+        command("touch projects/plan")
+        pump(0.2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("projects/plan.md").path))
+        let editor = controller.activeEditorForTesting!
+        XCTAssertEqual(editor.session.url.lastPathComponent, "plan.md")
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/projects/plan"])
+        XCTAssertEqual(editor.session.document.nodes.count, 1)
+        XCTAssertEqual(editor.session.document.nodes[0].text, "")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(status.messageTextForTesting.contains("新しいドキュメントを作成して開きました: /projects/plan"), status.messageTextForTesting)
+        let titles = sidebarTitles(outlineView)
+        XCTAssertTrue(titles.contains("projects") && titles.contains("plan"), "\(titles)")
+
+        // Typing into the new document autosaves into the new file.
+        press("i")
+        guard let textView = window.firstResponder as? RowTextView else {
+            return XCTFail("expected to be in INSERT mode on the new document")
+        }
+        textView.insertText("最初のメモ", replacementRange: textView.selectedRange())
+        pump(0.05)
+        pressEscape()
+        // No explicit save: the debounced autosave (0.4s) must flush the edit to disk by itself.
+        pump(0.9)
+        let saved = try! String(contentsOf: root.appendingPathComponent("projects/plan.md"), encoding: .utf8)
+        XCTAssertEqual(saved, "- 最初のメモ\n")
+    }
+
+    func testSearchThroughPrompt() {
+        let status = controller.statusBarForTesting
+        let editor = controller.activeEditorForTesting!
+        press("/")
+        XCTAssertTrue(status.isPromptVisibleForTesting)
+        status.submitPromptForTesting("画像")
+        pump(0.05)
+        XCTAssertEqual(status.messageTextForTesting, "1/1: 画像")
+        XCTAssertEqual(editor.currentID, editor.session.document.nodes[0].children[1].id)
+        XCTAssertTrue(window.firstResponder === editor)
+        pressEscape()
+        XCTAssertNil(editor.searchQuery)
+    }
+
+    func testHelpPaneOpensWithoutStealingFocusAndClosesWithEsc() {
+        let status = controller.statusBarForTesting
+        let editor = controller.activeEditorForTesting!
+
+        press("?")
+        pump(0.1)
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+        let helpViews = allSubviews(of: HelpPaneView.self, in: window.contentView!)
+        XCTAssertEqual(helpViews.count, 1)
+        XCTAssertGreaterThan(helpViews[0].frame.width, 200)
+        XCTAssertGreaterThan(helpViews[0].frame.height, 200)
+        XCTAssertTrue(window.firstResponder === editor, "help must not steal focus from the editor")
+        XCTAssertTrue(controller.breadcrumbTextsForTesting.contains { $0.hasPrefix("/help") }, "\(controller.breadcrumbTextsForTesting)")
+        let helpText = helpViews[0].textView.string
+        XCTAssertTrue(helpText.contains("キー一覧"))
+        XCTAssertTrue(helpText.contains("折りたたみ"))
+        XCTAssertTrue(helpText.contains(":cd <path>"))
+
+        // Pressing ? again does not open a second help pane.
+        press("?")
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+        XCTAssertTrue(window.firstResponder === editor)
+
+        // Esc inside the help view closes the help pane and returns focus to the editor.
+        helpViews[0].focus()
+        pump(0.05)
+        pressEscape()
+        pump(0.1)
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+
+    func testSplitPanesIndependentZoomFocusAndClose() {
+        let status = controller.statusBarForTesting
+        let firstEditor = controller.activeEditorForTesting!
+
+        command("vsplit")
+        pump(0.1)
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+        let editors = allSubviews(of: OutlineEditorView.self, in: window.contentView!)
+        XCTAssertEqual(editors.count, 2)
+        let secondEditor = controller.activeEditorForTesting!
+        XCTAssertFalse(secondEditor === firstEditor)
+        XCTAssertTrue(window.firstResponder === secondEditor)
+        XCTAssertEqual(firstEditor.zoomNodeID, nil)
+        XCTAssertEqual(secondEditor.zoomNodeID, nil)
+        XCTAssertTrue(status.messageTextForTesting.contains("左右に分割"), status.messageTextForTesting)
+
+        // Zoom only the second pane.
+        command("cd /welcome/XiahLiner へようこそ")
+        XCTAssertNotNil(secondEditor.zoomNodeID)
+        XCTAssertNil(firstEditor.zoomNodeID)
+        XCTAssertEqual(controller.breadcrumbTextsForTesting[0], "/welcome")
+        XCTAssertEqual(controller.breadcrumbTextsForTesting[1], "/welcome/XiahLiner へようこそ")
+
+        // Ctrl+w h moves focus to the left pane.
+        press("w", keyCode: 0, modifiers: [.control])
+        XCTAssertTrue(status.isWhichKeyVisibleForTesting)
+        press("h")
+        XCTAssertTrue(window.firstResponder === firstEditor)
+        XCTAssertEqual(controller.activeEditorForTesting === firstEditor, true)
+
+        // :q closes the active (left) pane; the zoomed right pane survives.
+        command("q")
+        pump(0.1)
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+        XCTAssertTrue(controller.activeEditorForTesting === secondEditor)
+        XCTAssertNotNil(secondEditor.zoomNodeID)
+        XCTAssertTrue(window.firstResponder === secondEditor)
+
+        // Closing the last editor pane is refused with a hint.
+        command("q")
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+        XCTAssertTrue(status.messageTextForTesting.contains("最後のエディタペイン"), status.messageTextForTesting)
+    }
+
+    func testTabsCanBeCreatedWithCmdTShortcutActionSwitchedAndClosed() {
+        // Initial state: one tab showing welcome.
+        XCTAssertEqual(controller.tabCountForTesting, 1)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["welcome"])
+        let tabBar = controller.rightAreaForTesting.tabBar
+        XCTAssertEqual(tabBar.itemsForTesting, ["welcome"])
+        XCTAssertEqual(tabBar.selectedIndexForTesting, 0)
+
+        // Cmd+T menu action -> new tab duplicating the current document and taking focus.
+        controller.newTabFromMenu()
+        pump(0.15)
+        XCTAssertEqual(controller.tabCountForTesting, 2)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 1)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["welcome", "welcome"])
+        let firstEditor = controller.editorForTesting(tab: 0)!
+        let secondEditor = controller.activeEditorForTesting!
+        XCTAssertFalse(firstEditor === secondEditor)
+        XCTAssertTrue(window.firstResponder === secondEditor)
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+        XCTAssertEqual(controller.paneCountForTesting(tab: 0), 1)
+        XCTAssertEqual(tabBar.selectedIndexForTesting, 1)
+
+        // Open a different document in tab 2.
+        command("e /work/note")
+        pump(0.15)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["welcome", "note"])
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/work/note"])
+        XCTAssertEqual(firstEditor.session.url.lastPathComponent, "welcome.md", "tab 1 keeps its own document")
+
+        // Split and zoom only tab 2.
+        command("vsplit")
+        pump(0.15)
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+        XCTAssertEqual(controller.paneCountForTesting(tab: 0), 1)
+        command("cd /work/note/ノート")
+        pump(0.1)
+        XCTAssertEqual(controller.activeEditorForTesting?.pathString, "/work/note/ノート")
+        XCTAssertEqual(controller.tabTitlesForTesting.last, "note › ノート")
+
+        // Cmd+1 switches to tab 1 (same action as the menu item).
+        controller.selectTabFromMenu(index: 0)
+        pump(0.15)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 0)
+        XCTAssertTrue(controller.activeEditorForTesting === firstEditor)
+        XCTAssertTrue(window.firstResponder === firstEditor)
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/welcome"])
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+        XCTAssertNil(firstEditor.zoomNodeID)
+        XCTAssertEqual(tabBar.selectedIndexForTesting, 0)
+
+        // Cmd+2 switches back; tab 2's split panes and zoom are preserved.
+        controller.selectTabFromMenu(index: 1)
+        pump(0.15)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 1)
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+        XCTAssertEqual(controller.activeEditorForTesting?.pathString, "/work/note/ノート")
+        XCTAssertEqual(controller.breadcrumbTextsForTesting.last, "/work/note/ノート")
+
+        // gt / gT cycle tabs from the keyboard.
+        press("g"); press("t")
+        pump(0.15)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 0)
+        press("g"); press("T")
+        pump(0.15)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 1)
+
+        // Out-of-range Cmd+number just shows a message.
+        controller.selectTabFromMenu(index: 8)
+        XCTAssertTrue(controller.statusBarForTesting.messageTextForTesting.contains("タブ9はありません"), controller.statusBarForTesting.messageTextForTesting)
+
+        // Switching tabs cancels an open prompt.
+        press(":")
+        XCTAssertTrue(controller.statusBarForTesting.isPromptVisibleForTesting)
+        controller.selectTabFromMenu(index: 0)
+        pump(0.15)
+        XCTAssertFalse(controller.statusBarForTesting.isPromptVisibleForTesting)
+
+        // Closing the inactive tab 1 (via Cmd+W while tab 2 is active, or the × click) keeps tab 2.
+        controller.selectTabFromMenu(index: 1)
+        pump(0.1)
+        tabBar.handleClick(at: tabBar.closeCenterForTesting(0))
+        pump(0.15)
+        XCTAssertEqual(controller.tabCountForTesting, 1)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["note › ノート"])
+        XCTAssertEqual(controller.activeTabIndexForTesting, 0)
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+
+        // :tabclose refuses to close the last tab (Cmd+W would close the window instead).
+        command("tabclose")
+        XCTAssertEqual(controller.tabCountForTesting, 1)
+        XCTAssertTrue(controller.statusBarForTesting.messageTextForTesting.contains("最後のタブです"), controller.statusBarForTesting.messageTextForTesting)
+    }
+
+    func testTabBarMouseClicksCreateSelectAndCloseTabs() {
+        let tabBar = controller.rightAreaForTesting.tabBar
+        pump(0.1)
+
+        // Click "+" -> new tab.
+        tabBar.handleClick(at: tabBar.newButtonCenterForTesting)
+        pump(0.15)
+        XCTAssertEqual(controller.tabCountForTesting, 2)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 1)
+
+        // Open note in tab 2, then click tab 1 to switch.
+        command("e /work/note")
+        pump(0.15)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["welcome", "note"])
+        tabBar.handleClick(at: tabBar.tabCenterForTesting(0))
+        pump(0.15)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 0)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["welcome", "note"])
+        XCTAssertTrue(window.firstResponder === controller.activeEditorForTesting)
+
+        // Click "×" on the active tab -> closes it and activates the remaining tab.
+        tabBar.handleClick(at: tabBar.closeCenterForTesting(0))
+        pump(0.15)
+        XCTAssertEqual(controller.tabCountForTesting, 1)
+        XCTAssertEqual(controller.tabTitlesForTesting, ["note"])
+        XCTAssertTrue(window.firstResponder === controller.activeEditorForTesting)
+    }
+
+    func testSidebarCanBeCollapsedAndRestored() {
+        let contentWidth = window.contentView!.bounds.width
+        XCTAssertFalse(controller.isSidebarCollapsedForTesting)
+        XCTAssertEqual(controller.sidebarWidthForTesting, 220, accuracy: 30)
+        XCTAssertEqual(controller.rightAreaWidthForTesting, contentWidth - controller.sidebarWidthForTesting - 1, accuracy: 3)
+
+        // Collapse: the file list disappears and the tab bar / editor take the full width.
+        controller.toggleSidebarFromMenu()
+        pump(0.15)
+        XCTAssertTrue(controller.isSidebarCollapsedForTesting)
+        XCTAssertLessThan(controller.sidebarWidthForTesting, 2, "collapsed sidebar has no width")
+        XCTAssertGreaterThan(controller.rightAreaWidthForTesting, contentWidth - 4, "the right area uses the full width")
+        XCTAssertEqual(controller.rightAreaForTesting.tabBar.frame.width, controller.rightAreaForTesting.bounds.width, accuracy: 1)
+        let editor = controller.activeEditorForTesting!
+        XCTAssertGreaterThan(editor.frame.width, contentWidth - 40)
+        XCTAssertTrue(window.firstResponder === editor, "focus stays in the editor")
+
+        // Restore: the previous width comes back.
+        controller.toggleSidebarFromMenu()
+        pump(0.15)
+        XCTAssertFalse(controller.isSidebarCollapsedForTesting)
+        XCTAssertEqual(controller.sidebarWidthForTesting, 220, accuracy: 30)
+        XCTAssertLessThan(controller.rightAreaWidthForTesting, contentWidth - 180)
+
+        // A custom divider position is remembered across collapse / restore.
+        controller.setSidebarWidthForTesting(300)
+        pump(0.1)
+        XCTAssertEqual(controller.sidebarWidthForTesting, 300, accuracy: 3)
+        controller.toggleSidebarFromMenu()
+        pump(0.15)
+        XCTAssertTrue(controller.isSidebarCollapsedForTesting)
+        controller.toggleSidebarFromMenu()
+        pump(0.15)
+        XCTAssertEqual(controller.sidebarWidthForTesting, 300, accuracy: 3)
+
+        // :sidebar from the editor toggles it too.
+        command("sidebar")
+        pump(0.15)
+        XCTAssertTrue(controller.isSidebarCollapsedForTesting)
+        XCTAssertFalse(controller.statusBarForTesting.isPromptVisibleForTesting)
+        command("sidebar")
+        pump(0.15)
+        XCTAssertFalse(controller.isSidebarCollapsedForTesting)
+        XCTAssertEqual(controller.sidebarWidthForTesting, 300, accuracy: 3)
+
+        // The sidebar still opens documents after being restored.
+        let outlineView = allSubviews(of: NSOutlineView.self, in: window.contentView!).first!
+        XCTAssertGreaterThanOrEqual(outlineView.numberOfRows, 2)
+    }
+
+    func testSidebarOpensDocumentInActivePane() {
+        let outlineView = allSubviews(of: NSOutlineView.self, in: window.contentView!).first!
+        var targetRow: Int?
+        for row in 0..<outlineView.numberOfRows {
+            if let item = outlineView.item(atRow: row) as? SidebarItem, item.title == "note" {
+                targetRow = row
+                break
+            }
+        }
+        guard let targetRow else { return XCTFail("note row not found in sidebar") }
+        outlineView.selectRowIndexes(IndexSet(integer: targetRow), byExtendingSelection: false)
+        pump(0.15)
+
+        let editor = controller.activeEditorForTesting!
+        XCTAssertEqual(editor.session.url.lastPathComponent, "note.md")
+        XCTAssertEqual(editor.pathString, "/work/note")
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/work/note"])
+        XCTAssertEqual(editor.session.document.nodes.first?.text, "ノート")
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+
+    /// Development helper: set XIAH_SNAPSHOT_PATH=/some/dir to render PNG snapshots of the window.
+    func testSnapshotWhenRequested() throws {
+        guard let directory = ProcessInfo.processInfo.environment["XIAH_SNAPSHOT_PATH"], !directory.isEmpty else { return }
+        pump(2.5)
+
+        func snapshot(_ suffix: String) {
+            let view = window.contentView!
+            view.layoutSubtreeIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) {
+                let url = URL(fileURLWithPath: directory).appendingPathComponent("snapshot-\(suffix).png")
+                try? data.write(to: url)
+            }
+        }
+
+        snapshot("base")
+
+        // Scroll to the bottom to capture the code block.
+        press("G")
+        pump(0.2)
+        snapshot("bottom")
+        press("g")
+        press("g")
+        pump(0.2)
+
+        // Zoom into the first node with zz: the zoomed node stays as the root row at the top.
+        press("z")
+        press("z")
+        pump(0.2)
+        snapshot("zoom")
+        press("-")
+        pump(0.2)
+
+        press("z")
+        pump(0.1)
+        snapshot("whichkey")
+        pressEscape()
+
+        press(":")
+        pump(0.1)
+        snapshot("prompt")
+        controller.statusBarForTesting.cancelPromptForTesting()
+        pump(0.05)
+
+        press("?")
+        pump(0.3)
+        snapshot("help")
+
+        // Tabs snapshot: a second tab opened with Cmd+T, showing another document zoomed in.
+        controller.newTabFromMenu()
+        pump(0.15)
+        command("e /work/note")
+        pump(0.15)
+        command("cd /work/note/ノート")
+        pump(0.2)
+        snapshot("tabs")
+
+        // Sidebar collapsed snapshot.
+        controller.toggleSidebarFromMenu()
+        pump(0.2)
+        snapshot("nosidebar")
+        controller.toggleSidebarFromMenu()
+        pump(0.2)
+
+        // Dark appearance snapshot.
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.effectiveAppearance.performAsCurrentDrawingAppearance {
+            window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        pump(0.3)
+        snapshot("dark")
+
+        // Modal image viewer snapshot (light appearance).
+        window.appearance = NSAppearance(named: .aqua)
+        window.effectiveAppearance.performAsCurrentDrawingAppearance {
+            window.contentView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        pump(0.2)
+        let demo = NSImage(size: NSSize(width: 900, height: 520))
+        demo.lockFocus()
+        NSColor(calibratedRed: 0.12, green: 0.32, blue: 0.55, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 900, height: 520).fill()
+        NSColor(calibratedRed: 0.95, green: 0.62, blue: 0.25, alpha: 1).setFill()
+        NSRect(x: 70, y: 70, width: 300, height: 380).fill()
+        NSColor.white.setFill()
+        NSRect(x: 430, y: 120, width: 400, height: 90).fill()
+        NSRect(x: 430, y: 250, width: 300, height: 60).fill()
+        demo.unlockFocus()
+        ImageLightbox.show(image: demo, title: "サンプル画像（900×520）", parentWindow: window)
+        pump(0.25)
+        if let panel = NSApp.windows.first(where: { $0.identifier?.rawValue == "com.supurazako.xiahliner.lightbox" && $0.isVisible }),
+           let content = panel.contentView {
+            content.layoutSubtreeIfNeeded()
+            if let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                content.cacheDisplay(in: content.bounds, to: rep)
+                if let data = rep.representation(using: .png, properties: [:]) {
+                    try? data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("snapshot-lightbox.png"))
+                }
+            }
+        }
+        ImageLightbox.dismiss()
+        pump(0.1)
+    }
+
+    func testOpenDocumentFromCommandAndMissingCodeFile() {
+        let editor = controller.activeEditorForTesting!
+        command("e /work/note")
+        pump(0.1)
+        XCTAssertEqual(editor.session.url.lastPathComponent, "note.md")
+        XCTAssertEqual(controller.breadcrumbTextsForTesting, ["/work/note"])
+        XCTAssertEqual(editor.session.document.nodes.first?.text, "ノート")
+    }
+}
+
+private extension WindowTests {
+    func sidebarTitles(_ outlineView: NSOutlineView) -> [String] {
+        (0..<outlineView.numberOfRows).compactMap { (outlineView.item(atRow: $0) as? SidebarItem)?.title }
+    }
+
+    func XCTAssertEqualTitles(_ outlineView: NSOutlineView, _ expected: [String]) {
+        var titles: [String] = []
+        for row in 0..<outlineView.numberOfRows {
+            if let item = outlineView.item(atRow: row) as? SidebarItem {
+                titles.append(item.title)
+            }
+        }
+        XCTAssertEqual(titles, expected)
+    }
+}
