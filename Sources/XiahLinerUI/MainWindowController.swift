@@ -20,6 +20,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
     /// Width of the sidebar when it is visible (remembered across collapse / restore and drags).
     private var sidebarWidth: CGFloat = 220
 
+    /// Persists the tab / pane / zoom / sidebar / window layout per workspace.
+    private let stateStore: WorkspaceStateStore
+    private var stateSaveWorkItem: DispatchWorkItem?
+
     private var activeTab: TabState { tabs[min(max(activeTabIndex, 0), tabs.count - 1)] }
 
     // The following forward to the active tab so that pane code can stay unchanged.
@@ -39,8 +43,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
 
     // MARK: - Init
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, stateStore: WorkspaceStateStore = WorkspaceStateStore()) {
         self.workspace = workspace
+        self.stateStore = stateStore
+        let savedState = stateStore.load(for: workspace)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1240, height: 800),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -50,27 +56,63 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
         window.title = "XiahLiner — \(workspace.rootURL.lastPathComponent)"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 780, height: 480)
-        // Center on the screen that currently contains the mouse cursor (falls back to the primary screen).
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.screens.first
-        if let visible = screen?.visibleFrame {
-            let size = NSSize(width: min(1240, visible.width - 40), height: min(800, visible.height - 40))
-            window.setFrame(NSRect(
-                x: visible.midX - size.width / 2,
-                y: visible.midY - size.height / 2,
-                width: size.width,
-                height: size.height
-            ), display: false)
-        } else {
-            window.center()
+
+        // Restore the saved window frame when it is still (mostly) on a connected screen.
+        var restoredFrame = false
+        if let savedFrame = savedState?.windowFrame, savedFrame.count == 4 {
+            let rect = NSRect(
+                x: savedFrame[0],
+                y: savedFrame[1],
+                width: max(savedFrame[2], 780),
+                height: max(savedFrame[3], 480)
+            )
+            let onScreen = NSScreen.screens.contains { screen in
+                let intersection = rect.intersection(screen.visibleFrame)
+                return !intersection.isNull && intersection.width >= 200 && intersection.height >= 120
+            }
+            if onScreen {
+                window.setFrame(rect, display: false)
+                restoredFrame = true
+            }
         }
+        if !restoredFrame {
+            // Center on the screen that currently contains the mouse cursor (falls back to the primary screen).
+            let mouse = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.screens.first
+            if let visible = screen?.visibleFrame {
+                let size = NSSize(width: min(1240, visible.width - 40), height: min(800, visible.height - 40))
+                window.setFrame(NSRect(
+                    x: visible.midX - size.width / 2,
+                    y: visible.midY - size.height / 2,
+                    width: size.width,
+                    height: size.height
+                ), display: false)
+            } else {
+                window.center()
+            }
+        }
+
+        // Sidebar layout from the saved state (applied before the first layout pass).
+        if let savedWidth = savedState?.sidebarWidth, savedWidth > 0 {
+            sidebarWidth = max(150, CGFloat(savedWidth))
+        }
+        if let savedCollapsed = savedState?.sidebarCollapsed {
+            isSidebarCollapsed = savedCollapsed
+        }
+
         super.init(window: window)
         window.delegate = self
         buildInterface()
         sidebarController.reload(workspace: workspace)
         layoutRoot()
-        openInitialDocument()
+        let restored = savedState.map { restoreState($0) } ?? false
+        if !restored {
+            openInitialDocument()
+        }
         layoutRoot()
+        if restored {
+            statusBar.showMessage("前回のタブ構成を復元しました")
+        }
         DispatchQueue.main.async { [weak self] in
             self?.layoutRoot()
         }
@@ -302,6 +344,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
     }
 
     func saveAll() {
+        saveStateNow()
         for session in sessions.values {
             session.saveNow()
         }
@@ -397,6 +440,113 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
             return
         }
         rightArea.tabBar.update(items: tabs.map { title(for: $0) }, selectedIndex: activeTabIndex)
+        scheduleStateSave()
+    }
+
+    // MARK: - Workspace state persistence (tabs / panes / zoom / sidebar / window)
+
+    private func resolveSavedNode(document: OutlineDocument, indices: [Int]?, titles: [String]?) -> UUID? {
+        if let indices, let node = document.node(at: indices) {
+            return node.id
+        }
+        if let titles, let id = PathResolver.findNode(in: document, from: nil, titles: titles) {
+            return id
+        }
+        return nil
+    }
+
+    /// Rebuilds tabs and panes from saved state. Returns false when nothing could be restored.
+    private func restoreState(_ state: WorkspaceState) -> Bool {
+        var restoredTabs: [TabState] = []
+        for savedTab in state.tabs {
+            let tab = makeTabState()
+            var editorPanes: [PaneController] = []
+            for savedPane in savedTab.panes {
+                guard let url = workspace.documentURL(forRelativePath: savedPane.document) else { continue }
+                guard let pane = makeEditorPane(documentURL: url, nodeID: nil) else { continue }
+                if let editor = pane.editor {
+                    let document = editor.session.document
+                    let zoomID = resolveSavedNode(document: document, indices: savedPane.zoomIndices, titles: savedPane.zoomPath)
+                    let currentID = resolveSavedNode(document: document, indices: savedPane.currentIndices, titles: savedPane.currentPath)
+                    editor.restorePosition(zoomNodeID: zoomID, currentNodeID: currentID)
+                    pane.updateBreadcrumb(editor.pathString)
+                }
+                attachPane(pane, to: tab)
+                editorPanes.append(pane)
+            }
+            guard !tab.panes.isEmpty else { continue }
+            let activeIndex = min(max(savedTab.activePaneIndex, 0), max(editorPanes.count - 1, 0))
+            tab.activePane = editorPanes.isEmpty ? nil : editorPanes[activeIndex]
+            restoredTabs.append(tab)
+        }
+        guard !restoredTabs.isEmpty else { return false }
+        tabs = restoredTabs
+        activeTabIndex = min(max(state.activeTabIndex, 0), tabs.count - 1)
+        layoutRoot()
+        installActiveTabView()
+        refreshTabBar()
+        focusActivePane()
+        return true
+    }
+
+    /// Writes the current tab / pane / zoom / sidebar / window layout for this workspace.
+    func saveStateNow() {
+        stateSaveWorkItem?.cancel()
+        stateSaveWorkItem = nil
+        guard !tabs.isEmpty else { return }
+
+        var savedTabs: [SavedTabState] = []
+        var savedActiveIndex = 0
+        for (tabIndex, tab) in tabs.enumerated() {
+            var panes: [SavedPaneState] = []
+            var editorPanes: [PaneController] = []
+            for pane in tab.panes {
+                guard let editor = pane.editor else { continue }
+                let document = editor.session.document
+                let saved = SavedPaneState(
+                    document: workspace.relativePath(for: editor.session.url),
+                    zoomPath: editor.zoomNodePathTitles,
+                    zoomIndices: editor.zoomNodePathIndices,
+                    currentPath: editor.currentNodePathTitles,
+                    currentIndices: editor.currentNodePathIndices
+                )
+                panes.append(saved)
+                editorPanes.append(pane)
+            }
+            guard !panes.isEmpty else { continue }
+            var activePaneIndex = 0
+            if let active = tab.activePane, let index = editorPanes.firstIndex(where: { $0 === active }) {
+                activePaneIndex = index
+            }
+            if tabIndex == activeTabIndex {
+                savedActiveIndex = savedTabs.count
+            }
+            savedTabs.append(SavedTabState(panes: panes, activePaneIndex: activePaneIndex))
+        }
+        guard !savedTabs.isEmpty else { return }
+
+        var frameValues: [Double]?
+        if let frame = window?.frame {
+            frameValues = [Double(frame.origin.x), Double(frame.origin.y), Double(frame.size.width), Double(frame.size.height)]
+        }
+        let state = WorkspaceState(
+            tabs: savedTabs,
+            activeTabIndex: savedActiveIndex,
+            sidebarWidth: Double(sidebarWidth),
+            sidebarCollapsed: isSidebarCollapsed,
+            windowFrame: frameValues
+        )
+        stateStore.save(state, for: workspace)
+    }
+
+    private func scheduleStateSave() {
+        stateSaveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.stateSaveWorkItem = nil
+            self?.saveStateNow()
+        }
+        stateSaveWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
     /// Leaves INSERT / VISUAL mode in every pane of the active tab before focus moves elsewhere.
@@ -524,11 +674,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
     // MARK: - Panes
 
     private func pane(for editor: OutlineEditorView) -> PaneController? {
-        panes.first { $0.editor === editor }
+        // Editors created while restoring saved state may report delegate events before any tab exists.
+        guard !tabs.isEmpty else { return nil }
+        return panes.first { $0.editor === editor }
     }
 
     private func isActive(_ editor: OutlineEditorView) -> Bool {
-        activePane?.editor === editor
+        guard !tabs.isEmpty else { return false }
+        return activePane?.editor === editor
     }
 
     private func makeEditorPane(documentURL: URL, nodeID: UUID?) -> PaneController? {
@@ -550,11 +703,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
         return pane
     }
 
-    private func addPane(_ pane: PaneController, focus: Bool) {
-        panes.append(pane)
+    /// Adds a pane to a specific tab (used both by the live UI and by state restoration).
+    private func attachPane(_ pane: PaneController, to tab: TabState) {
+        tab.panes.append(pane)
         _ = pane.view
-        paneSplitView.addSubview(pane.view)
-        paneSplitView.adjustSubviews()
+        tab.splitView.addSubview(pane.view)
+        tab.splitView.adjustSubviews()
+    }
+
+    private func addPane(_ pane: PaneController, focus: Bool) {
+        attachPane(pane, to: activeTab)
         // Make sure the new pane is visible even when the split view had zero width before layout.
         layoutRoot()
         paneSplitView.adjustSubviews()
@@ -839,6 +997,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
         guard index >= 0, index < tabs.count else { return nil }
         return tabs[index].panes.compactMap(\.editor).first
     }
+    func editorForTesting(tab index: Int, pane paneIndex: Int) -> OutlineEditorView? {
+        guard index >= 0, index < tabs.count else { return nil }
+        let editors = tabs[index].panes.compactMap(\.editor)
+        guard paneIndex >= 0, paneIndex < editors.count else { return nil }
+        return editors[paneIndex]
+    }
+    func activePaneIndexForTesting(tab index: Int) -> Int {
+        guard index >= 0, index < tabs.count else { return 0 }
+        let tab = tabs[index]
+        let editorPanes = tab.panes.filter { $0.editor != nil }
+        guard let active = tab.activePane, let idx = editorPanes.firstIndex(where: { $0 === active }) else { return 0 }
+        return idx
+    }
+    func saveStateForTesting() {
+        saveStateNow()
+    }
+    func stateStoreForTesting() -> WorkspaceStateStore { stateStore }
     var isSidebarCollapsedForTesting: Bool { isSidebarCollapsed }
     var sidebarWidthForTesting: CGFloat { isSidebarCollapsed ? 0 : sidebarController.view.frame.width }
     var rightAreaWidthForTesting: CGFloat { rightArea.frame.width }

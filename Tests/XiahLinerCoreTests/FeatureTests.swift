@@ -194,6 +194,49 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(session.lastSavedText, saved)
     }
 
+    func testWorkspaceStateStoreRoundTrip() throws {
+        let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("xiahliner-state-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+        let store = WorkspaceStateStore(directory: stateDir)
+        let workspace = Workspace(rootURL: root)
+        XCTAssertNil(store.load(for: workspace))
+
+        let state = WorkspaceState(
+            tabs: [
+                SavedTabState(
+                    panes: [SavedPaneState(document: "welcome", zoomPath: ["A"], zoomIndices: [0], currentPath: ["A", "A1"], currentIndices: [0, 0])],
+                    activePaneIndex: 0
+                ),
+                SavedTabState(
+                    panes: [
+                        SavedPaneState(document: "work/note", zoomPath: ["ノート"], zoomIndices: [0], currentPath: ["ノート"], currentIndices: [0]),
+                        SavedPaneState(document: "welcome")
+                    ],
+                    activePaneIndex: 1
+                )
+            ],
+            activeTabIndex: 1,
+            sidebarWidth: 300,
+            sidebarCollapsed: true,
+            windowFrame: [10, 20, 1240, 800]
+        )
+        store.save(state, for: workspace)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.stateURL(for: workspace).path))
+        XCTAssertEqual(store.load(for: workspace), state)
+
+        // A different workspace path gets its own state file.
+        let other = Workspace(rootURL: root.appendingPathComponent("other"))
+        XCTAssertNotEqual(store.stateURL(for: other), store.stateURL(for: workspace))
+        XCTAssertNil(store.load(for: other))
+
+        // Corrupted JSON returns nil instead of crashing.
+        try Data("{ not json".utf8).write(to: store.stateURL(for: workspace))
+        XCTAssertNil(store.load(for: workspace))
+
+        store.delete(for: workspace)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.stateURL(for: workspace).path))
+    }
+
     func testDocumentSessionAutosavesAfterDelay() throws {
         let url = root.appendingPathComponent("auto.md")
         try "- 最初\n".write(to: url, atomically: true, encoding: .utf8)

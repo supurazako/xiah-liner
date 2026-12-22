@@ -32,6 +32,9 @@ final class WindowTests: XCTestCase {
             self.window?.orderOut(nil)
             self.controller = nil
             self.window = nil
+            if let workspace = self.workspace {
+                WorkspaceStateStore().delete(for: workspace)
+            }
             if let root = self.root {
                 try? FileManager.default.removeItem(at: root)
             }
@@ -723,6 +726,121 @@ final class WindowTests: XCTestCase {
         pressEscape()
         XCTAssertEqual(status.modeTextForTesting, "NORMAL")
         XCTAssertTrue(window.firstResponder === editor)
+    }
+
+    func testTabsPanesZoomSidebarAndCurrentNodeAreRestoredOnRelaunch() {
+        // Self-contained workspace + state store.
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("xiahliner-restore-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let wsRoot = Workspace.canonicalURL(base.appendingPathComponent("ws"))
+        try? FileManager.default.createDirectory(at: wsRoot, withIntermediateDirectories: true)
+        try? "- XiahLiner へようこそ\n  - これはローカルの Markdown ファイルです\n    - Tab で字下げ\n  - 画像は URL を貼るだけ\n".write(to: wsRoot.appendingPathComponent("welcome.md"), atomically: true, encoding: .utf8)
+        try? FileManager.default.createDirectory(at: wsRoot.appendingPathComponent("work"), withIntermediateDirectories: true)
+        try? "- ノート\n  - 詳細\n".write(to: wsRoot.appendingPathComponent("work/note.md"), atomically: true, encoding: .utf8)
+        let workspace2 = Workspace(rootURL: wsRoot)
+        let store = WorkspaceStateStore(directory: base.appendingPathComponent("state", isDirectory: true))
+
+        func sendKey(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags, window: NSWindow) {
+            let event = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+            (window.firstResponder as? NSResponder)?.keyDown(with: event)
+        }
+
+        let wc1 = MainWindowController(workspace: workspace2, stateStore: store)
+        let w1 = wc1.window!
+        w1.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        w1.orderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        w1.layoutIfNeeded()
+
+        // Tab 1: move the current node to the grandchild.
+        let tab1Editor = wc1.activeEditorForTesting!
+        sendKey("j", keyCode: 38, modifiers: [], window: w1)
+        sendKey("j", keyCode: 38, modifiers: [], window: w1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let expectedCurrentText = tab1Editor.session.document.node(id: tab1Editor.currentID!)?.text ?? ""
+        XCTAssertTrue(expectedCurrentText.hasPrefix("Tab"), expectedCurrentText)
+
+        // Tab 2: note zoomed into "ノート", split into two panes; second pane shows welcome.
+        wc1.newTabFromMenu()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        wc1.activeEditorForTesting?.handlePrompt(kind: .command, text: "e /work/note")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        wc1.activeEditorForTesting?.handlePrompt(kind: .command, text: "cd /work/note/ノート")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        wc1.activeEditorForTesting?.handlePrompt(kind: .command, text: "vsplit")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        wc1.activeEditorForTesting?.handlePrompt(kind: .command, text: "e /welcome")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertEqual(wc1.paneCountForTesting, 2)
+        XCTAssertEqual(wc1.activeEditorForTesting?.pathString, "/welcome")
+        // Focus the left pane again (Ctrl+w h) so pane 0 is active in tab 2.
+        sendKey("w", keyCode: 0, modifiers: [.control], window: w1)
+        sendKey("h", keyCode: 0, modifiers: [], window: w1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(wc1.activeEditorForTesting?.pathString, "/work/note/ノート")
+        XCTAssertEqual(wc1.activePaneIndexForTesting(tab: 1), 0)
+
+        // Back to tab 1; resize the sidebar to 300 and collapse it.
+        wc1.selectTabFromMenu(index: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        wc1.setSidebarWidthForTesting(300)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        wc1.toggleSidebarFromMenu()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(wc1.isSidebarCollapsedForTesting)
+        wc1.saveAll() // saves documents and workspace state
+
+        // "Relaunch": a new window controller with the same workspace and state store.
+        let wc2 = MainWindowController(workspace: workspace2, stateStore: store)
+        let w2 = wc2.window!
+        w2.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        w2.orderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        w2.layoutIfNeeded()
+
+        XCTAssertEqual(wc2.tabCountForTesting, 2)
+        XCTAssertEqual(wc2.activeTabIndexForTesting, 0)
+        XCTAssertEqual(wc2.tabTitlesForTesting, ["welcome", "note › ノート"])
+        XCTAssertEqual(wc2.paneCountForTesting(tab: 0), 1)
+        XCTAssertEqual(wc2.paneCountForTesting(tab: 1), 2)
+        // Sidebar was collapsed with a remembered width of 300.
+        XCTAssertTrue(wc2.isSidebarCollapsedForTesting)
+        XCTAssertEqual(wc2.sidebarWidthForTesting, 0)
+        wc2.toggleSidebarFromMenu()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertFalse(wc2.isSidebarCollapsedForTesting)
+        XCTAssertEqual(wc2.sidebarWidthForTesting, 300, accuracy: 4)
+        // Tab 1 restored its current node and focus.
+        let restoredTab1 = wc2.activeEditorForTesting!
+        XCTAssertEqual(restoredTab1.session.url.lastPathComponent, "welcome.md")
+        XCTAssertEqual(restoredTab1.session.document.node(id: restoredTab1.currentID!)?.text, expectedCurrentText)
+        XCTAssertTrue(w2.firstResponder === restoredTab1)
+
+        // Tab 2: two panes, zoom preserved on pane 0, welcome on pane 1, pane 0 active.
+        wc2.selectTabFromMenu(index: 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(wc2.breadcrumbTextsForTesting, ["/work/note/ノート", "/welcome"])
+        XCTAssertEqual(wc2.editorForTesting(tab: 1, pane: 0)?.pathString, "/work/note/ノート")
+        XCTAssertNotNil(wc2.editorForTesting(tab: 1, pane: 0)?.zoomNodeID)
+        XCTAssertEqual(wc2.editorForTesting(tab: 1, pane: 1)?.pathString, "/welcome")
+        XCTAssertEqual(wc2.activePaneIndexForTesting(tab: 1), 0)
+        XCTAssertTrue(wc2.activeEditorForTesting === wc2.editorForTesting(tab: 1, pane: 0))
+        XCTAssertTrue(w2.firstResponder === wc2.activeEditorForTesting)
+
+        wc1.window?.orderOut(nil)
+        wc2.window?.orderOut(nil)
+        try? FileManager.default.removeItem(at: base)
     }
 
     func testSidebarOpensDocumentInActivePane() {

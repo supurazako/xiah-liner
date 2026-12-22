@@ -192,14 +192,22 @@ XiahLinerApp (実行ファイル: main.swift)
 - `Cmd+T` 相当の処理は `MainWindowController.newTabFromMenu()`、`Cmd+W` は `closeTabOrWindowFromMenu()`、`Cmd+1..9` は `selectTabFromMenu(index:)` が担当し、テストからも同じ入口を呼ぶ。
 - **INSERT 状態の持ち越し防止**: エディタが INSERT / VISUAL のまま `editor.focus()`（コンテナビューにフォーカス）を呼ぶと、テキストビューが first responder でなくなり、入力も Tab も Esc も効かない「見かけ上 INSERT」の状態になる。これを防ぐため、タブ切り替え・新規タブ・タブを閉じる・ワークスペース切り替えの前に `endEditingModesInActiveTab()`（各ペインの `OutlineEditorView.endEditingModes()`）を呼んで NORMAL に戻す。`PaneController.focus()` と `focusActivePane()` も、モードが NORMAL でなければ `endEditingModes()` してからフォーカスする。現在のタブ番号を押したとき（`index == activeTabIndex`）は何もしない（INSERT 中のフォーカスを奪わない）。メニューからヘルプを開くときも `endEditingModes()` してからフォーカスする。
 
+### 4.2 ワークスペース状態の保存と復元（最後に開いたタブ構成）
+
+- **保存先**: `WorkspaceStateStore`（`XiahLinerCore/WorkspaceState.swift`）が、ワークスペースのルートパスの SHA-256 をファイル名にして `~/Library/Application Support/com.supurazako.xiahliner/workspaces/<hash>.json` へ保存する。Markdown ファイルやワークスペース内には何も書かない。JSON は `WorkspaceState`（`version` / `tabs` / `activeTabIndex` / `sidebarWidth` / `sidebarCollapsed` / `windowFrame`）で、各タブは `SavedTabState`（`panes` と `activePaneIndex`）、各ペインは `SavedPaneState`（`document` 相対パス、`zoomPath` タイトル列と `zoomIndices`、`currentPath` タイトル列と `currentIndices`）を持つ。ノードは Markdown に ID を書かないため、インデックスパスを優先し、壊れていればタイトル列から `PathResolver.findNode` で解決する。
+- **保存タイミング**: `refreshTabBar()`（タブ・ペイン・ズーム・ドキュメント・フォーカス変化）で 0.5 秒デバウンスの `scheduleStateSave()`。`saveAll()`（ウインドウを閉じる・`Cmd+Q`・ワークスペース切り替えの直前）では `saveStateNow()` を即時実行し、未保存の変更も取りこぼさない。
+- **復元**: `MainWindowController.init` で状態を読み込み、(1) 保存された `windowFrame` が現在のどのスクリーンの `visibleFrame` とも十分重なる場合だけウインドウ位置・サイズを復元（外れていればマウスのあるスクリーンに中央寄せ）、(2) `sidebarWidth` / `sidebarCollapsed` を最初のレイアウト前に反映、(3) `restoreState(_:)` が各タブ・各ペインを `makeEditorPane` で作り、`OutlineEditorView.restorePosition(zoomNodeID:currentNodeID:)` でズームとカレントノード（折りたたまれた祖先は展開、カレントがズーム範囲外ならズーム解除）を戻す。存在しないドキュメントはスキップし、1 つも復元できなければ通常どおり `openInitialDocument()`。復元後は `activeTabIndex` とタブごとの `activePaneIndex` を反映してフォーカスを移す。
+- ヘルプペインは保存・復元の対象外（次回起動時は閉じた状態）。復元中はまだ `tabs` に入っていないエディタからデリゲート通知が来るため、`pane(for:)` と `isActive(_:)` は `tabs` が空なら何もしない。
+- 状態ファイルはテスト用に `WorkspaceStateStore(directory:)` で保存先を差し替えられる。UI テストの `tearDown` では既定ストアのファイルも削除する。
+
 ## 5. テスト
 
-- `XiahLinerCoreTests`（27 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット。
+- `XiahLinerCoreTests`（28 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット、ワークスペース状態の保存・読み込み・破損耐性。
 - `XiahLinerEditorTests`（73 件）:
   - `EditorKeyTests`（58 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。日本語 IME 変換中（marked text）の Enter / Tab がノード追加・字下げにならないことも検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
   - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
   - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。
-- `XiahLinerUITests`（16 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）、INSERT 中のタブ切り替え・新規タブ・現在タブ選択・ヘルプ開閉でフォーカスとモードが壊れないこと（入力・Esc が効き続けること）を検証。
+- `XiahLinerUITests`（17 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、タブ構成・分割ペイン・ズーム位置・カレントノード・サイドバー幅／折りたたみの再起動復元、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）、INSERT 中のタブ切り替え・新規タブ・現在タブ選択・ヘルプ開閉でフォーカスとモードが壊れないこと（入力・Esc が効き続けること）を検証。
 - `XIAH_SNAPSHOT_PATH` を設定すると `testSnapshotWhenRequested` が `cacheDisplay` でウィンドウの PNG を書き出す（README の画像はこれで生成）。
 
 ## 6. 判断の記録

@@ -216,6 +216,67 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         if mode == .normal { focus() }
     }
 
+    // MARK: - State persistence helpers
+
+    /// Index path of the zoom root (for saving the tab layout).
+    public var zoomNodePathIndices: [Int]? {
+        zoomNodeID.flatMap { session.document.indexPath(of: $0) }
+    }
+
+    /// Node titles from the document root to the zoom root (fallback if the tree changed).
+    public var zoomNodePathTitles: [String]? {
+        zoomNodeID.flatMap { id in session.document.lineage(of: id).map(\.displayTitle) }
+    }
+
+    public var currentNodePathIndices: [Int]? {
+        currentID.flatMap { session.document.indexPath(of: $0) }
+    }
+
+    public var currentNodePathTitles: [String]? {
+        currentID.flatMap { id in session.document.lineage(of: id).map(\.displayTitle) }
+    }
+
+    /// Restores the zoom root and current node (used when restoring saved tabs on launch).
+    /// Does not take keyboard focus; the caller focuses the pane afterwards.
+    public func restorePosition(zoomNodeID restoredZoom: UUID?, currentNodeID restoredCurrent: UUID?) {
+        var zoom = restoredZoom
+        if let candidate = zoom, session.document.node(id: candidate) == nil { zoom = nil }
+        var target = restoredCurrent
+        if let candidate = target, session.document.node(id: candidate) == nil { target = nil }
+
+        // A current node outside the restored zoom scope means the zoom should fall back to the root.
+        if let candidate = target, let zoomCandidate = zoom,
+           !session.document.lineage(of: candidate).contains(where: { $0.id == zoomCandidate }) {
+            zoom = nil
+        }
+        zoomNodeID = zoom
+
+        // Unfold ancestors of the current node so it is visible.
+        if let candidate = target, let path = session.document.indexPath(of: candidate), path.count > 1 {
+            var document = session.document
+            var changed = false
+            for length in 1..<path.count {
+                let ancestor = Array(path.prefix(length))
+                if document.node(at: ancestor)?.isFolded == true {
+                    document.update(at: ancestor) { $0.isFolded = false }
+                    changed = true
+                }
+            }
+            if changed { session.setDocument(document) }
+        }
+
+        cursorColumn = 0
+        preferredColumn = 0
+        codeCursorColumn = 0
+        codePreferredColumn = 0
+        currentID = target
+        reloadRows()
+        delegate?.editor(self, didChangeZoom: zoomNodeID)
+        delegate?.editor(self, didChangeMode: mode)
+        updateRowCursors()
+        scrollCurrentToVisible()
+    }
+
     /// Handles the result of the `:` command line or `/` search prompt.
     public func handlePrompt(kind: PromptKind, text: String) {
         switch kind {
