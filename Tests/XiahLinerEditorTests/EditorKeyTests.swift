@@ -545,6 +545,53 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(topLevelTexts, ["C", "A"])
     }
 
+    func testDeleteKeepsCursorOnNeighbourInsteadOfJumpingToTop() {
+        // Visible order: A, A1, A1a, A2, B, B1, C
+        press("}") // B
+        XCTAssertEqual(currentText, "B")
+        press("d"); press("d") // B and its child B1 are removed
+        XCTAssertEqual(topLevelTexts, ["A", "C"])
+        XCTAssertEqual(currentText, "C", "dd moves the cursor to the next node, not to the top")
+
+        // Deleting the last node moves to the previous visible node.
+        press("d"); press("d") // C (last) is removed
+        XCTAssertEqual(topLevelTexts, ["A"])
+        XCTAssertEqual(currentText, "A2", "deleting the last node selects the previous visible node")
+
+        // Deleting the first node with children moves to the next remaining node.
+        loadMarkdown("- A\n  - A1\n  - A2\n- B\n  - B1\n- C\n")
+        press("d"); press("d") // A, A1, A2 are removed
+        XCTAssertEqual(topLevelTexts, ["B", "C"])
+        XCTAssertEqual(currentText, "B")
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["B", "B1", "C"])
+
+        // dk removes the previous sibling and the current node; the cursor lands after the range.
+        press("}") // C
+        press("d"); press("k") // B (with B1) and C are removed
+        XCTAssertEqual(topLevelTexts, [])
+        XCTAssertNil(editor.currentID)
+
+        // Visual delete selects the node after the removed range.
+        loadMarkdown("- A\n  - A1\n    - A1a\n  - A2\n- B\n")
+        press("g"); press("g") // A
+        press("j") // A1
+        press("v"); press("j") // select A1, A1a
+        press("d")
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["A", "A2", "B"])
+        XCTAssertEqual(currentText, "A2")
+
+        // Inside a zoom, dd also stays in the zoomed view and picks the next neighbour.
+        loadMarkdown("- A\n  - A1\n    - A1a\n  - A2\n- B\n")
+        press("z"); press("z") // zoom into A
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["A", "A1", "A1a", "A2"])
+        press("j"); press("j") // A1a
+        XCTAssertEqual(currentText, "A1a")
+        press("d"); press("d")
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["A", "A1", "A2"])
+        XCTAssertEqual(currentText, "A2", "dd inside zoom picks the next visible node")
+        XCTAssertEqual(editor.pathString, "/doc/A")
+    }
+
     func testVisualModeDeleteAndYank() {
         press("v")
         XCTAssertEqual(editor.mode, .visual)

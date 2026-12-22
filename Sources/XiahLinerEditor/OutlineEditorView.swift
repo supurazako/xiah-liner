@@ -1750,7 +1750,9 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         pushUndoSnapshot()
         session.setDocument(document)
         currentID = nextID
-        reloadRows(resetCurrent: true)
+        // Keep the computed neighbour as current (resetCurrent: true would jump to the top node).
+        reloadRows()
+        scrollCurrentToVisible()
         focus()
         showMessage("\(removed.count) ノードを削除しました（p で貼り戻せます）")
     }
