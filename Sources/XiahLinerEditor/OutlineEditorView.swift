@@ -1240,6 +1240,30 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         redoInternal()
     }
 
+    /// Clicking inside read-only code text selects the code node but leaves keyboard focus in the
+    /// text view so the user can drag-select and copy part of the code.
+    func rowDidRequestSelectPreservingFocus(_ nodeID: UUID) {
+        if mode == .insert { exitInsertToNormal() }
+        if mode == .visual {
+            mode = .normal
+            visualAnchorID = nil
+            delegate?.editor(self, didChangeMode: mode)
+        }
+        setCurrent(nodeID)
+        delegate?.editorDidBecomeActive(self)
+    }
+
+    /// NORMAL-mode keys pressed while a read-only code text view has focus.
+    func rowDidRequestForwardNormalKey(_ nodeID: UUID, event: NSEvent) {
+        if currentID != nodeID {
+            setCurrent(nodeID)
+        }
+        if window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
+        keyDown(with: event)
+    }
+
     // MARK: - Navigation
 
     private func moveCurrent(by delta: Int) {

@@ -31,6 +31,10 @@ protocol RowActionDelegate: AnyObject {
     func rowDidRequestEndCodeEditing(_ nodeID: UUID)
     func rowDidRequestCodeUndo(_ nodeID: UUID)
     func rowDidRequestCodeRedo(_ nodeID: UUID)
+    /// Clicking inside code text selects the node without stealing focus (so text selection works).
+    func rowDidRequestSelectPreservingFocus(_ nodeID: UUID)
+    /// NORMAL-mode keys typed while a read-only code text view has focus are forwarded to the editor.
+    func rowDidRequestForwardNormalKey(_ nodeID: UUID, event: NSEvent)
 }
 
 /// Base class for the views that make up the visible outline. Rows use top-left coordinates.
@@ -523,6 +527,8 @@ protocol CodeTextViewDelegate: AnyObject {
     func codeTextViewDidRequestEscape(_ textView: CodeTextView)
     func codeTextViewDidRequestUndo(_ textView: CodeTextView)
     func codeTextViewDidRequestRedo(_ textView: CodeTextView)
+    func codeTextViewDidClick(_ textView: CodeTextView)
+    func codeTextViewDidDoubleClick(_ textView: CodeTextView, event: NSEvent)
 }
 
 /// Text view used while editing a code block in INSERT mode.
@@ -531,6 +537,11 @@ protocol CodeTextViewDelegate: AnyObject {
 final class CodeTextView: NSTextView, NSTextViewDelegate {
 
     weak var codeDelegate: CodeTextViewDelegate?
+    /// True only while INSERT editing is active. In NORMAL mode the view is read-only but selectable,
+    /// and non-Command keys are forwarded to the outline editor.
+    var isEditingMode = false
+    var onNormalKeyDown: ((NSEvent) -> Void)?
+    private var lastKeyWasPlainJ = false
 
     static func make() -> CodeTextView {
         let view = CodeTextView(frame: .zero)
@@ -572,8 +583,50 @@ final class CodeTextView: NSTextView, NSTextViewDelegate {
         codeDelegate?.codeTextViewDidChange(self)
     }
 
+    public override func mouseDown(with event: NSEvent) {
+        if !isEditingMode {
+            codeDelegate?.codeTextViewDidClick(self)
+            if event.clickCount >= 2 {
+                codeDelegate?.codeTextViewDidDoubleClick(self, event: event)
+                return
+            }
+        }
+        super.mouseDown(with: event)
+    }
+
     public override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if !isEditingMode {
+            // Read-only selection mode: Cmd+C / Cmd+A etc. work natively; everything else is an
+            // outline NORMAL-mode key (j, k, v, i, ...) and is forwarded to the editor.
+            if mods.contains(.command) {
+                super.keyDown(with: event)
+            } else {
+                onNormalKeyDown?(event)
+            }
+            return
+        }
+
+        // `jj` in code editing returns to NORMAL, like in outline nodes.
+        if mods.isEmpty, event.characters == "j", !hasMarkedText() {
+            if lastKeyWasPlainJ, let codeDelegate {
+                let selection = selectedRange()
+                let ns = string as NSString
+                if selection.length == 0,
+                   selection.location > 0,
+                   selection.location <= ns.length,
+                   ns.character(at: selection.location - 1) == 0x6A /* "j" */ {
+                    insertText("", replacementRange: NSRange(location: selection.location - 1, length: 1))
+                    lastKeyWasPlainJ = false
+                    codeDelegate.codeTextViewDidRequestEscape(self)
+                    return
+                }
+            }
+            lastKeyWasPlainJ = true
+        } else {
+            lastKeyWasPlainJ = false
+        }
 
         if mods.contains(.command) {
             if event.charactersIgnoringModifiers?.lowercased() == "z" {
@@ -683,6 +736,10 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         self.session = session
         super.init(nodeID: nodeID)
         codeTextView.codeDelegate = self
+        codeTextView.onNormalKeyDown = { [weak self] event in
+            guard let self else { return }
+            self.actionDelegate?.rowDidRequestForwardNormalKey(self.nodeID, event: event)
+        }
         addSubview(codeTextView)
     }
 
@@ -708,8 +765,10 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         self.depth = depth
         self.isCurrent = isCurrent
         isEditing = false
+        // Read-only in NORMAL mode, but still selectable so text can be selected and copied.
         codeTextView.isEditable = false
-        codeTextView.isSelectable = false
+        codeTextView.isSelectable = true
+        codeTextView.isEditingMode = false
 
         if let path = block.filePath, !path.isEmpty {
             let baseDirectory = session.url.deletingLastPathComponent()
@@ -785,6 +844,7 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         codeTextView.insertionPointColor = Theme.codeTextColor
         codeTextView.isEditable = true
         codeTextView.isSelectable = true
+        codeTextView.isEditingMode = true
         isEditing = true
         window?.makeFirstResponder(codeTextView)
         let length = (codeTextView.string as NSString).length
@@ -817,6 +877,20 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
 
     func codeTextViewDidRequestRedo(_ textView: CodeTextView) {
         actionDelegate?.rowDidRequestCodeRedo(nodeID)
+    }
+
+    func codeTextViewDidClick(_ textView: CodeTextView) {
+        actionDelegate?.rowDidRequestSelectPreservingFocus(nodeID)
+    }
+
+    func codeTextViewDidDoubleClick(_ textView: CodeTextView, event: NSEvent) {
+        guard isEditableCodeBlock else {
+            actionDelegate?.rowDidRequestEnterInsert(nodeID, caretIndex: nil)
+            return
+        }
+        let point = textView.convert(event.locationInWindow, from: nil)
+        let index = textView.characterIndexForInsertion(at: point)
+        actionDelegate?.rowDidRequestEnterInsert(nodeID, caretIndex: index)
     }
 
     // MARK: - Copy
@@ -879,7 +953,10 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        if isCurrent {
+        if visualSelected {
+            Theme.visualRowBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+        } else if isCurrent {
             Theme.currentRowBackground.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
@@ -961,6 +1038,7 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
 
     var copyButtonRectForTesting: NSRect { copyButtonRect }
     var isShowingCopiedForTesting: Bool { isShowingCopied }
+    var codeTextViewForTesting: CodeTextView { codeTextView }
 }
 
 // MARK: - RawRowView

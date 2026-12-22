@@ -1188,6 +1188,102 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "let live = 42")
     }
 
+    func testDoubleJInCodeEditingExitsToNormal() {
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  ```\n- After\n")
+        press("j")
+        let codeID = session.document.nodes[0].children[0].id
+        press("a") // edit at the end of the code block
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertNotNil(activeCodeTextView)
+
+        press("j", keyCode: 38)
+        XCTAssertEqual(editor.mode, .insert, "a single j stays in code editing")
+        XCTAssertEqual(activeCodeTextView?.string, "let a = 1j")
+        press("j", keyCode: 38)
+        XCTAssertEqual(editor.mode, .normal, "jj leaves code editing")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let a = 1", "both j's are swallowed")
+
+        // Normal-mode keys work right away.
+        press("j")
+        XCTAssertEqual(currentText, "After")
+    }
+
+    func testCodeTextSelectionInNormalModeAndForwardedKeys() {
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  print(a)\n  ```\n- After\n")
+        let codeID = session.document.nodes[0].children[0].id
+        let row = editor.codeRowForTesting(codeID)!
+        let textView = row.codeTextViewForTesting
+        XCTAssertTrue(textView.isSelectable, "code text must be selectable in NORMAL mode")
+        XCTAssertFalse(textView.isEditable)
+        XCTAssertFalse(textView.isEditingMode)
+
+        // Simulate a click inside the code text: the node becomes current, the text view keeps focus
+        // so a drag selection can follow, and a selection range can be set.
+        row.codeTextViewDidClick(textView)
+        XCTAssertEqual(editor.currentID, codeID)
+        window.makeFirstResponder(textView)
+        XCTAssertTrue(window.firstResponder === textView)
+        textView.setSelectedRange(NSRange(location: 4, length: 3))
+        XCTAssertEqual((textView.string as NSString).substring(with: textView.selectedRange()), "a =")
+        XCTAssertEqual(editor.mode, .normal)
+
+        // A NORMAL-mode key typed while the read-only code view has focus is forwarded to the editor.
+        (window.firstResponder as? NSResponder)?.keyDown(with: keyEvent("j", keyCode: 38))
+        XCTAssertEqual(currentText, "After")
+        XCTAssertTrue(window.firstResponder === editor)
+
+        // Pressing i again from NORMAL enters code editing at the start.
+        press("k") // back to the code block
+        XCTAssertEqual(editor.currentID, codeID)
+        press("i")
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertEqual(activeCodeTextView?.selectedRange().location, 0)
+    }
+
+    func testCodeTextDoubleClickEntersEditingAtClickedOffset() {
+        loadMarkdown("- Code\n  ```swift\n  let value = 1\n  ```\n")
+        let codeID = session.document.nodes[0].children[0].id
+        let row = editor.codeRowForTesting(codeID)!
+        let textView = row.codeTextViewForTesting
+        let location = textView.convert(NSPoint(x: 2, y: 8), to: nil)
+        let event = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: location,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 2,
+            pressure: 1
+        )!
+        textView.mouseDown(with: event)
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertEqual(editor.currentID, codeID)
+        guard let codeView = activeCodeTextView else { return XCTFail("double-click should focus the code text view") }
+        XCTAssertEqual(codeView.selectedRange().location, 0)
+        typeCode("old")
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "oldlet value = 1")
+    }
+
+    func testVisualModeOnCodeBlockShowsSelectionAndYanks() {
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  ```\n- After\n")
+        press("j")
+        let codeID = session.document.nodes[0].children[0].id
+        XCTAssertEqual(editor.currentID, codeID)
+        press("v")
+        XCTAssertEqual(editor.mode, .visual)
+        XCTAssertTrue(editor.codeRowForTesting(codeID)?.visualSelected == true, "the code block row is highlighted in VISUAL mode")
+        press("y")
+        let yanked = NSPasteboard.general.string(forType: .string) ?? ""
+        XCTAssertTrue(yanked.contains("```swift"), yanked)
+        XCTAssertTrue(yanked.contains("let a = 1"), yanked)
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(editor.visibleNodeCountForTesting, 3)
+    }
+
     // MARK: - NORMAL-mode cursor position
 
     private func loadMarkdown(_ markdown: String) {

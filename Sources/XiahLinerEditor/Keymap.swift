@@ -83,7 +83,7 @@ public enum Keymap {
         h("P", "上に貼り付け", "", category: "編集"),
         h("u", "元に戻す（Undo）", "Cmd+Z でも可", category: "編集"),
         h("Ctrl+r", "やり直す（Redo）", "Cmd+Shift+Z でも可", category: "編集"),
-        h("i / a（コード上）", "コードブロックを編集", "通常のコードはその場で編集（Enter 改行・Tab 4スペース・Shift+Tab 字下げ・Esc で戻る）。file: 参照は読み取り専用", category: "編集"),
+        h("i / a（コード上）", "コードブロックを編集", "通常のコードはその場で編集（Enter 改行・Tab 4スペース・Shift+Tab 字下げ・Esc / jj で戻る）。NORMAL ではドラッグ選択して Cmd+C 可。file: 参照は読み取り専用", category: "編集"),
 
         // VISUAL
         h("d", "選択したノードを削除", "VISUAL モード中", category: "VISUAL"),
