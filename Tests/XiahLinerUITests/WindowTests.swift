@@ -78,6 +78,7 @@ final class WindowTests: XCTestCase {
                 ```
             - 二番目のトップレベル
               - 子ノード
+            -
             """
             try? rich.write(to: root.appendingPathComponent("welcome.md"), atomically: true, encoding: .utf8)
         } else {

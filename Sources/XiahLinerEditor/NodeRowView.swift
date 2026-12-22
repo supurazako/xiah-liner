@@ -413,9 +413,13 @@ final class BulletRowView: RowView {
         if isEditing || !textView.string.isEmpty {
             let measured = sizeTextViewToFit(textView, width: contentWidth)
             textHeight = max(measured, lineHeight)
+        } else if imageViews.isEmpty {
+            // Empty node: reserve the same height as a one-line node so it does not look squashed.
+            // (Image-only nodes keep their compact layout: the image takes the place of the text.)
+            textHeight = lineHeight
         }
         measuredTextHeight = textHeight
-        textView.isHidden = textHeight == 0
+        textView.isHidden = textView.string.isEmpty && !isEditing
         textView.frame = NSRect(x: contentX, y: topPadding, width: contentWidth, height: max(textHeight, 1))
 
         var cursorY = topPadding + textHeight

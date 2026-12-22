@@ -1581,6 +1581,35 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertFalse(editor.positionText.contains("列"))
     }
 
+    func testEmptyNodeHasTheSameRowHeightAsTextNodes() {
+        loadMarkdown("- \n- hello\n- 二行目\n")
+        let emptyID = session.document.nodes[0].id
+        let textID = session.document.nodes[1].id
+        XCTAssertEqual(editor.rowHeightForTesting(emptyID), editor.rowHeightForTesting(textID), accuracy: 0.5, "an empty node should be as tall as a one-line text node")
+        XCTAssertGreaterThan(editor.rowHeightForTesting(emptyID), 26)
+        // The block cursor is visible on the empty node in NORMAL mode.
+        XCTAssertEqual(editor.currentID, emptyID)
+        XCTAssertTrue(editor.isCursorVisibleForTesting)
+
+        // Same height while editing the empty node in INSERT mode.
+        press("i")
+        XCTAssertEqual(editor.rowHeightForTesting(emptyID), editor.rowHeightForTesting(textID), accuracy: 6.0)
+        pressEscape()
+
+        // Image-only nodes keep their compact layout (image in place of the text line).
+        let image = NSImage(size: NSSize(width: 120, height: 60))
+        image.lockFocus()
+        NSColor.systemBlue.setFill()
+        NSRect(x: 0, y: 0, width: 120, height: 60).fill()
+        image.unlockFocus()
+        let assetPath = workspace.saveAsset(data: image.pngData()!, fileExtension: "png")!
+        loadMarkdown("- ![img](\(assetPath))\n- hello\n")
+        let imageID = session.document.nodes[0].id
+        let imageRowHeight = editor.rowHeightForTesting(imageID)
+        XCTAssertGreaterThan(imageRowHeight, 50, "the image row should be sized by the image")
+        XCTAssertLessThan(imageRowHeight, 100, "no extra empty text line above an image-only node")
+    }
+
     func testLongTextRowHeightIsMeasured() {
         let docURL = session.url
         let longText = String(repeating: "長いテキスト ", count: 40)
