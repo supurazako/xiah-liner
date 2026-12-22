@@ -189,6 +189,7 @@ XiahLinerApp (実行ファイル: main.swift)
 - **キーボード / メニュー**: `AppDelegate` の「タブ」メニューに、新しいタブ `Cmd+T`、タブを閉じる `Cmd+W`（タブが 1 つなら `performClose:` でウインドウを閉じる）、次のタブ `Cmd+Shift+]`、前のタブ `Cmd+Shift+[`、タブ1〜9 `Cmd+1`〜`Cmd+9` を置く。ファイルメニューの「ウインドウを閉じる」は `Cmd+Shift+W` に変更。エディタからは `gt` / `gT`（`g` プレフィックス）、`:tabnew [path]` / `:tabclose` / `:tabnext` / `:tabprevious` がデリゲート経由で同じ処理を呼ぶ。
 - `:tabnew` は引数なしならアクティブなドキュメントとズーム位置を複製して開く（`:vsplit` のタブ版）。パス指定ならそのドキュメント / ノードを新しいタブで開く。`:tabclose` と `×` は最後の 1 つのタブを閉じない（メッセージを表示）。
 - `Cmd+T` 相当の処理は `MainWindowController.newTabFromMenu()`、`Cmd+W` は `closeTabOrWindowFromMenu()`、`Cmd+1..9` は `selectTabFromMenu(index:)` が担当し、テストからも同じ入口を呼ぶ。
+- **INSERT 状態の持ち越し防止**: エディタが INSERT / VISUAL のまま `editor.focus()`（コンテナビューにフォーカス）を呼ぶと、テキストビューが first responder でなくなり、入力も Tab も Esc も効かない「見かけ上 INSERT」の状態になる。これを防ぐため、タブ切り替え・新規タブ・タブを閉じる・ワークスペース切り替えの前に `endEditingModesInActiveTab()`（各ペインの `OutlineEditorView.endEditingModes()`）を呼んで NORMAL に戻す。`PaneController.focus()` と `focusActivePane()` も、モードが NORMAL でなければ `endEditingModes()` してからフォーカスする。現在のタブ番号を押したとき（`index == activeTabIndex`）は何もしない（INSERT 中のフォーカスを奪わない）。メニューからヘルプを開くときも `endEditingModes()` してからフォーカスする。
 
 ## 5. テスト
 
@@ -197,7 +198,7 @@ XiahLinerApp (実行ファイル: main.swift)
   - `EditorKeyTests`（53 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
   - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
   - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。
-- `XiahLinerUITests`（14 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）を検証。
+- `XiahLinerUITests`（16 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）、INSERT 中のタブ切り替え・新規タブ・現在タブ選択・ヘルプ開閉でフォーカスとモードが壊れないこと（入力・Esc が効き続けること）を検証。
 - `XIAH_SNAPSHOT_PATH` を設定すると `testSnapshotWhenRequested` が `cacheDisplay` でウィンドウの PNG を書き出す（README の画像はこれで生成）。
 
 ## 6. 判断の記録

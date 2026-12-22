@@ -84,6 +84,11 @@ final class PaneController: NSViewController {
 
     func focus() {
         if let editor {
+            // An editor must be in NORMAL mode before its container view takes focus; otherwise
+            // the text view would not be first responder and typing / Esc would stop working.
+            if editor.mode != .normal {
+                editor.endEditingModes()
+            }
             editor.focus()
         } else if let helpView {
             helpView.focus()

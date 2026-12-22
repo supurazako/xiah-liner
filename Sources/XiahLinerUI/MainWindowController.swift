@@ -281,6 +281,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
     // MARK: - Workspace & sessions
 
     func setWorkspace(_ newWorkspace: Workspace) {
+        endEditingModesInActiveTab()
         saveAll()
         statusBar.dismissPromptIfNeeded()
         for tab in tabs {
@@ -398,12 +399,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
         rightArea.tabBar.update(items: tabs.map { title(for: $0) }, selectedIndex: activeTabIndex)
     }
 
+    /// Leaves INSERT / VISUAL mode in every pane of the active tab before focus moves elsewhere.
+    private func endEditingModesInActiveTab() {
+        guard !tabs.isEmpty else { return }
+        for pane in panes {
+            pane.editor?.endEditingModes()
+        }
+    }
+
     private func switchTab(to index: Int) {
         guard index >= 0, index < tabs.count else { return }
-        guard index != activeTabIndex else {
-            focusActivePane()
-            return
-        }
+        // Selecting the already-active tab is a no-op (it must not steal focus from INSERT editing).
+        guard index != activeTabIndex else { return }
+        endEditingModesInActiveTab()
         statusBar.dismissPromptIfNeeded()
         activeTabIndex = index
         layoutRoot()
@@ -416,6 +424,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
     private func focusActivePane() {
         guard !tabs.isEmpty else { return }
         let target = activePane ?? panes.first(where: { $0.editor != nil }) ?? panes.first
+        // Defensive: an editor that is about to receive focus must be in NORMAL mode; otherwise its
+        // text view would not be first responder and typing would be interpreted as NORMAL keys.
+        if let editor = target?.editor, editor.mode != .normal {
+            editor.endEditingModes()
+        }
         if let target {
             setActivePane(target)
             target.focus()
@@ -425,6 +438,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
 
     /// Opens a new tab. With no target, the active document and zoom position are duplicated.
     private func newTab(target: ResolvedTarget?) {
+        endEditingModesInActiveTab()
         statusBar.dismissPromptIfNeeded()
         let sourceEditor = activePane?.editor ?? panes.compactMap(\.editor).first
         let newPane: PaneController?
@@ -457,6 +471,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
             return
         }
         guard index >= 0, index < tabs.count else { return }
+        if index == activeTabIndex {
+            endEditingModesInActiveTab()
+        }
         statusBar.dismissPromptIfNeeded()
         let closing = tabs[index]
         closing.splitView.removeFromSuperview()
@@ -631,6 +648,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
     }
 
     private func openHelp(returningFocusTo editor: OutlineEditorView?) {
+        // Opening help from the menu while editing must not leave the editor in a stale INSERT state.
+        editor?.endEditingModes()
         if helpPane != nil {
             statusBar.showMessage("キー一覧はすでに開いています（Esc で閉じられます）")
             editor?.focus()

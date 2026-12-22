@@ -618,6 +618,112 @@ final class WindowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(outlineView.numberOfRows, 2)
     }
 
+    func testSwitchingTabsWhileInsertingLeavesInsertCleanlyAndTypingWorks() {
+        let status = controller.statusBarForTesting
+        let firstEditor = controller.activeEditorForTesting!
+
+        // Tab 1: enter INSERT and type something.
+        press("i")
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        guard let firstTextView = window.firstResponder as? RowTextView else { return XCTFail("expected RowTextView in INSERT mode") }
+        firstTextView.insertText("A", replacementRange: firstTextView.selectedRange())
+        pump(0.05)
+        XCTAssertTrue(firstEditor.session.document.nodes[0].text.hasPrefix("A"), firstEditor.session.document.nodes[0].text)
+
+        // Cmd+T equivalent while still in INSERT: the old tab leaves INSERT and the new tab is NORMAL.
+        controller.newTabFromMenu()
+        pump(0.2)
+        XCTAssertEqual(controller.tabCountForTesting, 2)
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertTrue(window.firstResponder === controller.activeEditorForTesting)
+        XCTAssertFalse(window.firstResponder is RowTextView)
+
+        // Switching back with Cmd+1: tab 1 must be in NORMAL, not a stale INSERT with the editor as responder.
+        controller.selectTabFromMenu(index: 0)
+        pump(0.2)
+        XCTAssertEqual(controller.activeTabIndexForTesting, 0)
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertTrue(window.firstResponder === firstEditor)
+        XCTAssertFalse(window.firstResponder is RowTextView)
+
+        // Selecting the already-active tab while INSERT must not steal focus from the text view.
+        press("i")
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        guard let again = window.firstResponder as? RowTextView else { return XCTFail("expected RowTextView in INSERT mode") }
+        controller.selectTabFromMenu(index: 0)
+        pump(0.1)
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        XCTAssertTrue(window.firstResponder === again, "Cmd+<current tab> must keep the INSERT focus")
+        again.insertText("B", replacementRange: again.selectedRange())
+        pump(0.05)
+        XCTAssertTrue(firstEditor.session.document.nodes[0].text.hasPrefix("BA"), firstEditor.session.document.nodes[0].text)
+
+        // Esc still leaves INSERT and typing works again afterwards.
+        pressEscape()
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertTrue(window.firstResponder === firstEditor)
+        press("i")
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        guard let third = window.firstResponder as? RowTextView else { return XCTFail("expected RowTextView after re-entering INSERT") }
+        third.insertText("C", replacementRange: third.selectedRange())
+        pump(0.05)
+        XCTAssertTrue(firstEditor.session.document.nodes[0].text.hasPrefix("CBA"), firstEditor.session.document.nodes[0].text)
+        pressEscape()
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+    }
+
+    func testOpeningOrClosingHelpWhileInsertingNeverLeavesAStaleInsertState() {
+        let status = controller.statusBarForTesting
+        let editor = controller.activeEditorForTesting!
+
+        // Opening help from the menu while editing ends INSERT and focuses the editor in NORMAL mode.
+        press("i")
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        controller.openHelpFromMenu()
+        pump(0.2)
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertTrue(window.firstResponder === editor)
+        pressEscape() // close the help pane again? (focus is in the editor, so use the help view)
+        pump(0.05)
+
+        // Close help if it is still open.
+        if controller.paneCountForTesting == 2, let helpView = allSubviews(of: HelpPaneView.self, in: window.contentView!).first {
+            helpView.focus()
+            pump(0.05)
+            pressEscape()
+            pump(0.15)
+        }
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+
+        // Open help with ?, start INSERT, click into the help text, then press Esc there:
+        // closing help must bring the editor back in a clean NORMAL state.
+        press("?")
+        pump(0.15)
+        XCTAssertEqual(controller.paneCountForTesting, 2)
+        press("i")
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        guard let helpView = allSubviews(of: HelpPaneView.self, in: window.contentView!).first else { return XCTFail("help view missing") }
+        helpView.focus()
+        pump(0.05)
+        pressEscape() // closes the help pane
+        pump(0.15)
+        XCTAssertEqual(controller.paneCountForTesting, 1)
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertTrue(window.firstResponder === editor)
+
+        // Typing in INSERT works normally afterwards.
+        press("i")
+        XCTAssertEqual(status.modeTextForTesting, "INSERT")
+        guard let textView = window.firstResponder as? RowTextView else { return XCTFail("expected RowTextView in INSERT mode") }
+        textView.insertText("★", replacementRange: textView.selectedRange())
+        pump(0.05)
+        XCTAssertTrue(editor.session.document.nodes[0].text.hasPrefix("★"), editor.session.document.nodes[0].text)
+        pressEscape()
+        XCTAssertEqual(status.modeTextForTesting, "NORMAL")
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+
     func testSidebarOpensDocumentInActivePane() {
         let outlineView = allSubviews(of: NSOutlineView.self, in: window.contentView!).first!
         var targetRow: Int?

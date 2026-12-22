@@ -238,6 +238,17 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         showMessage(text)
     }
 
+    /// Leaves INSERT / VISUAL mode and returns to NORMAL.
+    /// Called by the shell when keyboard focus moves away from this editor (e.g. switching tabs),
+    /// so the editor is never left in a mode whose text view is no longer first responder.
+    public func endEditingModes() {
+        if mode == .insert {
+            exitInsertToNormal()
+        } else if mode == .visual {
+            cancelVisual(silent: true)
+        }
+    }
+
     /// Layout height of the visible row for `nodeID` (used by layout tests).
     public func rowHeightForTesting(_ nodeID: UUID) -> CGFloat {
         rowFor(nodeID)?.frame.height ?? 0
