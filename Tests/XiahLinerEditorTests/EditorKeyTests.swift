@@ -1452,6 +1452,62 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(session.document.nodes[1].text, "B")
     }
 
+    // MARK: - Japanese IME composition (marked text)
+
+    func testIMEMarkedTextEnterAndTabAreNotTreatedAsOutlineCommands() {
+        // Move to B (second top-level node) so Tab would normally indent it under A.
+        press("}")
+        XCTAssertEqual(currentText, "B")
+        press("a")
+        XCTAssertEqual(editor.mode, .insert)
+        guard let textView = activeTextView else { return XCTFail("expected RowTextView") }
+        let topCount = session.document.nodes.count
+        let aChildren = session.document.nodes[0].children.map(\.text)
+
+        // Simulate the Japanese IME composing text (marked text).
+        textView.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(textView.hasMarkedText())
+
+        // Tab during composition must not indent the node.
+        press("\t", keyCode: 48)
+        XCTAssertEqual(editor.mode, .insert, "Tab during IME composition must not leave INSERT")
+        XCTAssertEqual(session.document.nodes[0].children.map(\.text), aChildren, "Tab during IME composition must not indent the node")
+        XCTAssertEqual(session.document.nodes.count, topCount)
+
+        // Enter during composition must not create a new node.
+        if !textView.hasMarkedText() {
+            textView.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        XCTAssertTrue(textView.hasMarkedText())
+        press("\r", keyCode: 36)
+        XCTAssertEqual(editor.mode, .insert, "Enter during IME composition must not leave INSERT")
+        XCTAssertEqual(session.document.nodes.count, topCount, "Enter during IME composition must not create a node")
+        XCTAssertEqual(session.document.nodes[0].children.map(\.text), aChildren)
+
+        // End the composition; Enter now creates a node as usual.
+        if textView.hasMarkedText() { textView.unmarkText() }
+        XCTAssertFalse(textView.hasMarkedText())
+        press("\r", keyCode: 36)
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertEqual(session.document.nodes.count, topCount + 1, "Enter after composition ends creates a new node")
+        pressEscape()
+        XCTAssertEqual(editor.mode, .normal)
+    }
+
+    func testIMEMarkedTextEnterInCodeEditingDoesNotGoThroughOutlineHandlers() {
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  ```\n")
+        press("j")
+        press("A") // end of the code line
+        guard let codeView = activeCodeTextView else { return XCTFail("no code view") }
+        codeView.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(codeView.hasMarkedText())
+        press("\r", keyCode: 36)
+        XCTAssertEqual(editor.mode, .insert, "Enter during IME composition must stay in code editing")
+        if codeView.hasMarkedText() { codeView.unmarkText() }
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(editor.mode, .normal)
+    }
+
     // MARK: - NORMAL-mode cursor position
 
     private func loadMarkdown(_ markdown: String) {

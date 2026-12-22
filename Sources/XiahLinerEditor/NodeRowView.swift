@@ -171,14 +171,16 @@ public final class RowTextView: NSTextView, NSTextViewDelegate {
         }
 
         if mods.isEmpty || mods == .shift {
+            // While the Japanese IME is composing (marked text), let the IME handle Enter / Tab / Esc:
+            // Enter confirms the conversion instead of creating a node, and Esc cancels the conversion
+            // first instead of leaving INSERT mode.
+            if hasMarkedText() {
+                super.keyDown(with: event)
+                return
+            }
             switch event.keyCode {
             case 53: // Escape
-                if hasMarkedText() {
-                    // Let the Japanese IME cancel its conversion first.
-                    super.keyDown(with: event)
-                } else {
-                    actionDelegate?.rowTextViewDidRequestEscape(self)
-                }
+                actionDelegate?.rowTextViewDidRequestEscape(self)
                 return
             case 36, 76: // Return / Enter
                 if mods.contains(.shift) {
@@ -651,13 +653,15 @@ final class CodeTextView: NSTextView, NSTextViewDelegate {
         }
 
         if mods.isEmpty || mods == .shift {
+            // Let the Japanese IME handle Enter / Tab / Esc while it is composing (marked text),
+            // so Enter confirms the conversion instead of inserting a newline.
+            if hasMarkedText() {
+                super.keyDown(with: event)
+                return
+            }
             switch event.keyCode {
             case 53: // Escape
-                if hasMarkedText() {
-                    super.keyDown(with: event)
-                } else {
-                    codeDelegate?.codeTextViewDidRequestEscape(self)
-                }
+                codeDelegate?.codeTextViewDidRequestEscape(self)
                 return
             case 36, 76: // Return / Enter -> newline, keeping indentation
                 insertNewlineWithIndent()

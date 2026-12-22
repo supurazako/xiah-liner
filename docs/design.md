@@ -81,7 +81,7 @@ XiahLinerApp (実行ファイル: main.swift)
 
 - NORMAL / VISUAL では `OutlineEditorView` が first responder。`keyDown(with:)` でモーダルキーを処理する。
 - INSERT では現在行の `RowTextView` が first responder。`RowTextView.keyDown` が Return / Shift+Return / Tab / Esc / Cmd+Enter / Cmd+Z / Backspace（先頭）を横取りし、それ以外は `super.keyDown` に渡す（日本語 IME はそのまま動く）。
-- Esc は IME 変換中（`hasMarkedText()`）なら IME に渡し、そうでなければ NORMAL へ戻る。
+- **日本語 IME 変換中（`hasMarkedText()`）の扱い**: `RowTextView` / `CodeTextView` の `keyDown` は、変換中は `Enter`（Return）・`Tab`・`Esc` をすべて `super.keyDown` に渡して IME に処理させる。これにより変換確定の `Enter` でノードが追加されたりコードに改行が入ったりせず、`Tab` で字下げされず、`Esc` はまず変換をキャンセルする。変換が終わった状態で押した `Enter` / `Tab` / `Esc` だけがアウトライナー／コード編集の操作になる。`jj` も変換中は発動しない。
 - プレフィックス（`z` `g` `d` `y` `Ctrl+w`）は `pendingKeys` に保持し、`Keymap.hints(forPrefix:)` の結果をデリゲート経由でステータスバーに表示する（which-key）。未定義キーは `未定義: \`zq\`（? でキー一覧）` と表示するだけ。`z` に続くキーは `za` `zo` `zc` `zM` `zR` `zm` `zr`（折りたたみ）と `zz`（現在のノードにズーム。リーフでもそのノードだけの表示になる）。
 - `OutlineEditorView.handlePrompt(kind:text:)` はコマンド / 検索プロンプトの確定を受け取る。`:vsplit` などで別ペインにフォーカスが移った場合は、そのフォーカスを奪い返さない。
 
@@ -195,8 +195,8 @@ XiahLinerApp (実行ファイル: main.swift)
 ## 5. テスト
 
 - `XiahLinerCoreTests`（27 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット。
-- `XiahLinerEditorTests`（71 件）:
-  - `EditorKeyTests`（56 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
+- `XiahLinerEditorTests`（73 件）:
+  - `EditorKeyTests`（58 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。日本語 IME 変換中（marked text）の Enter / Tab がノード追加・字下げにならないことも検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
   - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
   - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。
 - `XiahLinerUITests`（16 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）、INSERT 中のタブ切り替え・新規タブ・現在タブ選択・ヘルプ開閉でフォーカスとモードが壊れないこと（入力・Esc が効き続けること）を検証。
