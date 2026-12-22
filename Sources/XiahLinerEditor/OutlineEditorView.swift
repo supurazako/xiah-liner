@@ -78,6 +78,10 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     private var cursorColumn: Int = 0
     /// Desired column remembered while moving vertically between nodes (like Vim's curswant).
     private var preferredColumn: Int = 0
+    /// NORMAL-mode block cursor inside a code block: UTF-16 offset in the code text.
+    private var codeCursorColumn: Int = 0
+    /// Desired column remembered while moving between code blocks / nodes.
+    private var codePreferredColumn: Int = 0
 
     // MARK: - Init
 
@@ -118,17 +122,25 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         guard !ids.isEmpty, let current = currentID, let index = ids.firstIndex(of: current) else { return "" }
         let percent = Int((Double(index + 1) / Double(ids.count) * 100).rounded())
         var text = "\(index + 1)/\(ids.count) (\(percent)%)"
-        if mode == .insert, let rawCaret = rowFor(current)?.caretRawOffset {
-            if let node = session.document.node(id: current), case .codeBlock(let block) = node.kind {
-                // Inside a code block show line and column instead of a flat offset.
+        if let node = session.document.node(id: current), case .codeBlock(let block) = node.kind {
+            // In code blocks show line and column: at the block cursor in NORMAL, at the caret in INSERT.
+            let offset: Int?
+            if mode == .insert {
+                offset = rowFor(current)?.caretRawOffset
+            } else if mode == .normal {
+                offset = codeCursorColumn
+            } else {
+                offset = nil
+            }
+            if let offset {
                 let ns = block.content as NSString
-                let clamped = min(max(rawCaret, 0), ns.length)
+                let clamped = min(max(offset, 0), ns.length)
                 let lines = ns.substring(to: clamped).components(separatedBy: "\n")
                 let column = (lines.last?.count ?? 0) + 1
                 text += " · \(lines.count)行 \(column)列"
-            } else {
-                text += " · \(rawCaret + 1)列"
             }
+        } else if mode == .insert, let rawCaret = rowFor(current)?.caretRawOffset {
+            text += " · \(rawCaret + 1)列"
         }
         return text
     }
@@ -177,6 +189,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         currentID = nil
         cursorColumn = 0
         preferredColumn = 0
+        codeCursorColumn = 0
+        codePreferredColumn = 0
         reloadRows(resetCurrent: true)
         delegate?.editor(self, didChangeZoom: zoomNodeID)
         notifyState()
@@ -195,6 +209,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         // The document was reloaded from disk: start the cursor at the beginning of the current node.
         cursorColumn = 0
         preferredColumn = 0
+        codeCursorColumn = 0
+        codePreferredColumn = 0
         recomputeSearchMatches()
         reloadRows()
         if mode == .normal { focus() }
@@ -231,6 +247,12 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     var visibleNodeTitlesForTesting: [String] { visibleNodes.map(\.node.text) }
     /// The code row view for `nodeID` (used by tests).
     func codeRowForTesting(_ nodeID: UUID) -> CodeRowView? { rowFor(nodeID) as? CodeRowView }
+    /// Current NORMAL-mode cursor column inside a code block (UTF-16 offset).
+    var codeCursorColumnForTesting: Int { codeCursorColumn }
+    /// Whether the current code row is drawing its NORMAL-mode block cursor.
+    var isCodeCursorVisibleForTesting: Bool {
+        (rowFor(currentID) as? CodeRowView)?.isCodeCursorVisibleForTesting ?? false
+    }
     /// Current NORMAL-mode cursor column (rendered UTF-16 offset), used by tests.
     var cursorColumnForTesting: Int { cursorColumn }
     /// Whether the current row is currently drawing the NORMAL-mode block cursor.
@@ -736,6 +758,11 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     /// Recomputes the cursor column for the current node, remembering the preferred column
     /// while moving between nodes of different lengths.
     private func syncCursorToCurrentNode() {
+        if let id = currentID, let node = session.document.node(id: id), case .codeBlock(let block) = node.kind {
+            let length = (block.content as NSString).length
+            codeCursorColumn = length > 0 ? min(max(codePreferredColumn, 0), length - 1) : 0
+            return
+        }
         guard let mapping = currentMapping() else {
             cursorColumn = 0
             return
@@ -746,11 +773,10 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
 
     private func updateRowCursors() {
         for row in orderedRows {
-            guard let bullet = row as? BulletRowView else { continue }
-            if row.nodeID == currentID, mode == .normal {
-                bullet.setCursorColumn(cursorColumn)
-            } else {
-                bullet.setCursorColumn(nil)
+            if let bullet = row as? BulletRowView {
+                bullet.setCursorColumn(row.nodeID == currentID && mode == .normal ? cursorColumn : nil)
+            } else if let codeRow = row as? CodeRowView {
+                codeRow.setCodeCursorColumn(row.nodeID == currentID && mode == .normal ? codeCursorColumn : nil)
             }
         }
         notifyPosition()
@@ -778,8 +804,140 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         scrollCurrentToVisible()
     }
 
+    // MARK: - Code block cursor motions (NORMAL mode)
+
+    private func currentCodeBlock() -> Node.CodeBlock? {
+        guard let id = currentID, let node = session.document.node(id: id), case .codeBlock(let block) = node.kind else { return nil }
+        return block
+    }
+
+    private func setCodeCursorColumn(_ column: Int) {
+        guard let block = currentCodeBlock() else { return }
+        let length = (block.content as NSString).length
+        codeCursorColumn = length > 0 ? min(max(column, 0), length - 1) : 0
+        codePreferredColumn = codeCursorColumn
+        updateRowCursors()
+        scrollCurrentToVisible()
+    }
+
+    /// Start/end (exclusive) of the code line that contains `offset`.
+    private func codeLineBounds(_ ns: NSString, at offset: Int) -> (start: Int, end: Int) {
+        let length = ns.length
+        guard length > 0 else { return (0, 0) }
+        let clamped = min(max(offset, 0), length - 1)
+        var start = clamped
+        while start > 0, ns.character(at: start - 1) != 0x0A { start -= 1 }
+        var end = clamped
+        while end < length, ns.character(at: end) != 0x0A { end += 1 }
+        return (start, end)
+    }
+
+    private func moveCodeCursorByWord(_ motion: WordMotion, in text: String) {
+        let ns = text as NSString
+        let length = ns.length
+        guard length > 0 else { return }
+        var index = min(max(codeCursorColumn, 0), length - 1)
+        switch motion {
+        case .nextWordStart:
+            let startUnit = ns.character(at: index)
+            if isWhitespaceUnit(startUnit) {
+                while index < length, isWhitespaceUnit(ns.character(at: index)) { index += 1 }
+            } else if isWordUnit(startUnit) {
+                while index < length, isWordUnit(ns.character(at: index)) { index += 1 }
+            } else {
+                while index < length, !isWhitespaceUnit(ns.character(at: index)), !isWordUnit(ns.character(at: index)) { index += 1 }
+            }
+            while index < length, isWhitespaceUnit(ns.character(at: index)) { index += 1 }
+            if index >= length { index = length - 1 }
+            setCodeCursorColumn(index)
+
+        case .prevWordStart:
+            var target = index - 1
+            guard target >= 0 else { return }
+            while target > 0, isWhitespaceUnit(ns.character(at: target)) { target -= 1 }
+            let unit = ns.character(at: target)
+            if isWordUnit(unit) {
+                while target > 0, isWordUnit(ns.character(at: target - 1)) { target -= 1 }
+            } else {
+                while target > 0, !isWhitespaceUnit(ns.character(at: target - 1)), !isWordUnit(ns.character(at: target - 1)) { target -= 1 }
+            }
+            setCodeCursorColumn(target)
+
+        case .wordEnd:
+            var target = index
+            let unit = ns.character(at: target)
+            if !isWhitespaceUnit(unit), isWordUnit(unit), target + 1 < length, isWordUnit(ns.character(at: target + 1)) {
+                target += 1
+                while target + 1 < length, isWordUnit(ns.character(at: target + 1)) { target += 1 }
+            } else {
+                target += 1
+                while target < length, isWhitespaceUnit(ns.character(at: target)) { target += 1 }
+                if target >= length {
+                    target = length - 1
+                } else if isWordUnit(ns.character(at: target)) {
+                    while target + 1 < length, isWordUnit(ns.character(at: target + 1)) { target += 1 }
+                } else {
+                    while target + 1 < length, !isWhitespaceUnit(ns.character(at: target + 1)), !isWordUnit(ns.character(at: target + 1)) { target += 1 }
+                }
+            }
+            setCodeCursorColumn(target)
+        }
+    }
+
+    private func moveCodeCursorToEdge(_ edge: CursorEdge, in text: String) {
+        let ns = text as NSString
+        let length = ns.length
+        guard length > 0 else { return }
+        let bounds = codeLineBounds(ns, at: codeCursorColumn)
+        switch edge {
+        case .start:
+            setCodeCursorColumn(bounds.start)
+        case .end:
+            setCodeCursorColumn(bounds.end > bounds.start ? bounds.end - 1 : bounds.start)
+        case .firstNonBlank:
+            var index = bounds.start
+            while index < bounds.end, ns.character(at: index) == 0x20 || ns.character(at: index) == 0x09 { index += 1 }
+            if index >= bounds.end { index = bounds.end > bounds.start ? bounds.end - 1 : bounds.start }
+            setCodeCursorColumn(index)
+        }
+    }
+
+    /// Caret offset in the code text for `i` / `a` / `I` / `A` at the code block cursor.
+    private func codeCaretOffset(for start: InsertStart, in text: String) -> Int {
+        let ns = text as NSString
+        let length = ns.length
+        guard length > 0 else { return 0 }
+        let cursor = min(max(codeCursorColumn, 0), length - 1)
+        switch start {
+        case .beforeCursor:
+            return cursor
+        case .afterCursor:
+            var next = cursor + 1
+            let unit = ns.character(at: cursor)
+            if unit >= 0xD800, unit <= 0xDBFF, next < length {
+                let low = ns.character(at: next)
+                if low >= 0xDC00, low <= 0xDFFF { next += 1 }
+            }
+            return min(next, length)
+        case .firstNonBlank:
+            let bounds = codeLineBounds(ns, at: cursor)
+            var index = bounds.start
+            while index < bounds.end, ns.character(at: index) == 0x20 || ns.character(at: index) == 0x09 { index += 1 }
+            return index
+        case .end:
+            return codeLineBounds(ns, at: cursor).end
+        }
+    }
+
     /// `h` / `l`: move the block cursor one rendered character left or right (clamped at the node edges).
     private func moveCursorHorizontally(by delta: Int) {
+        if let block = currentCodeBlock() {
+            let length = (block.content as NSString).length
+            guard length > 0 else { return }
+            let target = min(max(codeCursorColumn + delta, 0), length - 1)
+            if target != codeCursorColumn { setCodeCursorColumn(target) }
+            return
+        }
         guard let mapping = currentMapping() else { return }
         let length = mapping.renderedLength
         guard length > 0 else { return }
@@ -790,6 +948,10 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     }
 
     private func moveCursorByWord(_ motion: WordMotion) {
+        if let block = currentCodeBlock() {
+            moveCodeCursorByWord(motion, in: block.content)
+            return
+        }
         guard let mapping = currentMapping() else { return }
         let ns = mapping.renderedText as NSString
         let length = ns.length
@@ -843,6 +1005,10 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     }
 
     private func moveCursorToEdge(_ edge: CursorEdge) {
+        if let block = currentCodeBlock() {
+            moveCodeCursorToEdge(edge, in: block.content)
+            return
+        }
         guard let mapping = currentMapping() else { return }
         let ns = mapping.renderedText as NSString
         let length = ns.length
@@ -885,12 +1051,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
                 if block.filePath != nil {
                     showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
                 } else {
-                    switch start {
-                    case .beforeCursor, .firstNonBlank:
-                        enterCodeEditing(caret: .start)
-                    case .afterCursor, .end:
-                        enterCodeEditing(caret: .end)
-                    }
+                    enterCodeEditing(caret: .index(codeCaretOffset(for: start, in: block.content)))
                 }
             } else {
                 showMessage("このノードは編集できません")
@@ -960,21 +1121,43 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         guard mode == .insert else { return }
         // Where was the caret in the raw Markdown? After leaving INSERT the block cursor
         // should sit on the rendered character next to it.
-        let rawCaret = (rowFor(currentID) as? BulletRowView)?.caretRawOffset
+        let rawCaret = rowFor(currentID)?.caretRawOffset
         // If nothing changed during this INSERT session, drop the snapshot pushed on entry.
         if let last = undoStack.last, last == session.document {
             undoStack.removeLast()
         }
         mode = .normal
-        if let id = currentID, let node = session.document.node(id: id), node.isBullet, let rawCaret {
-            let mapping = InlineRenderer.renderMapping(node.text)
-            // Like Vim, leaving INSERT puts the block cursor on the character just before the caret
-            // (the last typed character).
-            let rendered = mapping.renderedOffset(forRawOffset: rawCaret)
-            let length = mapping.renderedLength
-            let column = rendered > 0 ? rendered - 1 : 0
-            cursorColumn = length > 0 ? min(column, length - 1) : 0
-            preferredColumn = cursorColumn
+        if let id = currentID, let node = session.document.node(id: id), let rawCaret {
+            if node.isBullet {
+                let mapping = InlineRenderer.renderMapping(node.text)
+                // Like Vim, leaving INSERT puts the block cursor on the character just before the caret
+                // (the last typed character).
+                let rendered = mapping.renderedOffset(forRawOffset: rawCaret)
+                let length = mapping.renderedLength
+                let column = rendered > 0 ? rendered - 1 : 0
+                cursorColumn = length > 0 ? min(column, length - 1) : 0
+                preferredColumn = cursorColumn
+            } else if case .codeBlock(let block) = node.kind {
+                let ns = block.content as NSString
+                let length = ns.length
+                if length > 0 {
+                    var column = min(max(rawCaret, 0), length)
+                    if column > 0 {
+                        column -= 1
+                        if column > 0 {
+                            let unit = ns.character(at: column)
+                            let previous = ns.character(at: column - 1)
+                            if unit >= 0xDC00, unit <= 0xDFFF, previous >= 0xD800, previous <= 0xDBFF {
+                                column -= 1
+                            }
+                        }
+                    }
+                    codeCursorColumn = min(max(column, 0), length - 1)
+                } else {
+                    codeCursorColumn = 0
+                }
+                codePreferredColumn = codeCursorColumn
+            }
         }
         delegate?.editor(self, didChangeMode: mode)
         reloadRows()
@@ -1705,6 +1888,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         currentID = target
         cursorColumn = 0
         preferredColumn = 0
+        codeCursorColumn = 0
+        codePreferredColumn = 0
         setPendingKeys(nil)
         reloadRows(resetCurrent: true)
         delegate?.editor(self, didChangeZoom: zoomNodeID)
@@ -1732,6 +1917,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         currentID = zoom
         cursorColumn = 0
         preferredColumn = 0
+        codeCursorColumn = 0
+        codePreferredColumn = 0
         mode = .normal
         visualAnchorID = nil
         setPendingKeys(nil)

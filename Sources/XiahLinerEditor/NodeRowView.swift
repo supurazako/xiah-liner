@@ -722,6 +722,9 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     private(set) var isEditing = false
     private var copiedAt: Date?
     private var copyResetWorkItem: DispatchWorkItem?
+    /// NORMAL-mode block cursor position (UTF-16 offset in the code), or nil when hidden.
+    private var codeCursorColumn: Int?
+    private var cursorRect = NSRect.zero
 
     private var boxRect = NSRect.zero
     private var openButtonRect = NSRect.zero
@@ -769,6 +772,7 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         codeTextView.isEditable = false
         codeTextView.isSelectable = true
         codeTextView.isEditingMode = false
+        codeCursorColumn = nil
 
         if let path = block.filePath, !path.isEmpty {
             let baseDirectory = session.url.deletingLastPathComponent()
@@ -797,6 +801,47 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     override func setCurrent(_ isCurrent: Bool) {
         self.isCurrent = isCurrent
         needsDisplay = true
+    }
+
+    /// Sets (or hides) the NORMAL-mode block cursor inside the code text.
+    func setCodeCursorColumn(_ column: Int?) {
+        if codeCursorColumn == column { return }
+        codeCursorColumn = column
+        updateCursorRect()
+        needsDisplay = true
+    }
+
+    private func updateCursorRect() {
+        guard let column = codeCursorColumn, !isEditing else {
+            cursorRect = .zero
+            return
+        }
+        let ns = codeTextView.string as NSString
+        let length = ns.length
+        let lineHeight = ceil(Theme.codeFont.ascender - Theme.codeFont.descender + Theme.codeFont.leading)
+        if length == 0 {
+            cursorRect = NSRect(x: codeTextView.frame.minX - 1, y: codeTextView.frame.minY, width: 8, height: max(lineHeight, 17))
+            return
+        }
+        guard let layoutManager = codeTextView.layoutManager, let container = codeTextView.textContainer else {
+            cursorRect = .zero
+            return
+        }
+        let clamped = min(max(column, 0), length - 1)
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: clamped)
+        guard glyphIndex < layoutManager.numberOfGlyphs else {
+            cursorRect = .zero
+            return
+        }
+        var rect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
+        if rect.height < 4 { rect.size.height = lineHeight }
+        if rect.width < 2 { rect.size.width = 8 }
+        cursorRect = NSRect(
+            x: codeTextView.frame.minX + rect.minX - 1,
+            y: codeTextView.frame.minY + rect.minY,
+            width: max(rect.width + 1, 8),
+            height: max(rect.height, 17)
+        )
     }
 
     private func updateCodeText() {
@@ -846,6 +891,9 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         codeTextView.isSelectable = true
         codeTextView.isEditingMode = true
         isEditing = true
+        codeCursorColumn = nil
+        cursorRect = .zero
+        needsDisplay = true
         window?.makeFirstResponder(codeTextView)
         let length = (codeTextView.string as NSString).length
         let location: Int
@@ -947,6 +995,7 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         } else {
             openButtonRect = .zero
         }
+        updateCursorRect()
         return totalHeight
     }
 
@@ -967,6 +1016,12 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         Theme.codeBorderColor.withAlphaComponent(0.35).setStroke()
         path.lineWidth = 1
         path.stroke()
+
+        // NORMAL-mode block cursor inside the code, drawn underneath the text view.
+        if !cursorRect.isEmpty {
+            Theme.codeLinkColor.withAlphaComponent(0.38).setFill()
+            NSBezierPath(roundedRect: cursorRect, xRadius: 2, yRadius: 2).fill()
+        }
 
         // Header: language on the left.
         let languageText = block.language.isEmpty ? "code" : block.language
@@ -1039,6 +1094,7 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     var copyButtonRectForTesting: NSRect { copyButtonRect }
     var isShowingCopiedForTesting: Bool { isShowingCopied }
     var codeTextViewForTesting: CodeTextView { codeTextView }
+    var isCodeCursorVisibleForTesting: Bool { codeCursorColumn != nil && !cursorRect.isEmpty }
 }
 
 // MARK: - RawRowView

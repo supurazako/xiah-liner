@@ -1071,10 +1071,11 @@ final class EditorKeyTests: XCTestCase {
         let codeID = session.document.nodes[0].children[0].id
         XCTAssertEqual(editor.currentID, codeID)
 
-        press("a") // edit the code block at the end
+        press("A") // edit the code block at the end of the line
         XCTAssertEqual(editor.mode, .insert)
         guard let codeView = activeCodeTextView else { return XCTFail("the code text view should take focus in INSERT mode") }
         XCTAssertEqual(codeView.string, "let a = 1")
+        XCTAssertEqual(codeView.selectedRange().location, 9)
         XCTAssertTrue(editor.positionText.contains("1行 10列"), editor.positionText)
 
         typeCode(" // comment")
@@ -1102,7 +1103,12 @@ final class EditorKeyTests: XCTestCase {
         loadMarkdown("- Code\n  ```python\n      def f():\n          pass\n  ```\n")
         press("j")
         let codeID = session.document.nodes[0].children[0].id
-        press("A") // edit at the end of the code block
+        // Word motions work inside code blocks and cross lines: w x4 lands on "pass" on line 2.
+        for _ in 0..<4 { press("w") }
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 21, "w should cross the newline to 'pass'")
+        press("$") // end of the current (second) line
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 24)
+        press("A") // edit at the end of the current line
         guard activeCodeTextView != nil else { return XCTFail("no code text view") }
 
         press("\r", keyCode: 36) // keeps the 8 leading spaces of the current line
@@ -1192,7 +1198,7 @@ final class EditorKeyTests: XCTestCase {
         loadMarkdown("- Code\n  ```swift\n  let a = 1\n  ```\n- After\n")
         press("j")
         let codeID = session.document.nodes[0].children[0].id
-        press("a") // edit at the end of the code block
+        press("A") // edit at the end of the line
         XCTAssertEqual(editor.mode, .insert)
         XCTAssertNotNil(activeCodeTextView)
 
@@ -1282,6 +1288,85 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertTrue(yanked.contains("let a = 1"), yanked)
         XCTAssertEqual(editor.mode, .normal)
         XCTAssertEqual(editor.visibleNodeCountForTesting, 3)
+    }
+
+    func testCodeBlockCursorWordMovementAndCursorAwareInsert() {
+        loadMarkdown("- Code\n  ```swift\n  let value = 1\n  print(value)\n  ```\n- After\n")
+        press("j")
+        let codeID = session.document.nodes[0].children[0].id
+        XCTAssertEqual(editor.currentID, codeID)
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 0)
+        XCTAssertTrue(editor.isCodeCursorVisibleForTesting, "NORMAL mode shows a block cursor inside the code block")
+        XCTAssertTrue(editor.positionText.contains("1行 1列"), editor.positionText)
+
+        // w / e / b word motions, including across lines (newline is whitespace).
+        press("w")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 4, "w -> 'value'")
+        press("w")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 10, "w -> '='")
+        press("w")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 12, "w -> '1'")
+        press("w")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 14, "w crosses the newline to 'print'")
+        XCTAssertTrue(editor.positionText.contains("2行 1列"), editor.positionText)
+        press("e")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 18, "e -> end of 'print'")
+        press("b")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 14, "b -> start of 'print'")
+
+        // 0 / ^ / $ work on the current code line.
+        press("$")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 25, "$ -> end of 'print(value)'")
+        press("0")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 14)
+        press("^")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 14)
+
+        // Moving to a bullet node hides the code cursor; coming back restores the remembered column.
+        press("j")
+        XCTAssertEqual(currentText, "After")
+        XCTAssertFalse(editor.isCodeCursorVisibleForTesting)
+        press("k")
+        XCTAssertEqual(editor.currentID, codeID)
+        XCTAssertTrue(editor.isCodeCursorVisibleForTesting)
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 14)
+
+        // i inserts before the character under the code cursor.
+        press("i")
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertEqual(activeCodeTextView?.selectedRange().location, 14)
+        typeCode("X")
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = 1\nXprint(value)")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 14, "cursor sits on the typed 'X'")
+
+        // a inserts after the character under the cursor.
+        press("a")
+        typeCode("!")
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = 1\nX!print(value)")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 15, "cursor sits on '!'")
+
+        // A appends at the end of the current line, I inserts at the first non-blank of the line.
+        press("A")
+        typeCode(";")
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = 1\nX!print(value);")
+        press("0")
+        press("I")
+        typeCode(">")
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = 1\n>X!print(value);")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 14)
+
+        // Indented lines: I skips the leading whitespace, A goes to the end of the line.
+        loadMarkdown("- Code\n  ```python\n      def f():\n          pass\n  ```\n")
+        press("j")
+        press("0")
+        press("I")
+        typeCode("# ")
+        press("\u{1b}", keyCode: 53)
+        XCTAssertEqual(session.document.node(id: session.document.nodes[0].children[0].id)?.codeBlock?.content, "    # def f():\n        pass")
     }
 
     // MARK: - NORMAL-mode cursor position
