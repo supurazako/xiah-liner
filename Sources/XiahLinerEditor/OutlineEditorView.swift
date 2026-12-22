@@ -258,6 +258,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     var visibleNodeTitlesForTesting: [String] { visibleNodes.map(\.node.text) }
     /// The code row view for `nodeID` (used by tests).
     func codeRowForTesting(_ nodeID: UUID) -> CodeRowView? { rowFor(nodeID) as? CodeRowView }
+    /// The bullet row view for `nodeID` (used by tests).
+    func bulletRowForTesting(_ nodeID: UUID) -> BulletRowView? { rowFor(nodeID) as? BulletRowView }
     /// Current NORMAL-mode cursor column inside a code block (UTF-16 offset).
     var codeCursorColumnForTesting: Int { codeCursorColumn }
     /// Whether the current code row is drawing its NORMAL-mode block cursor.
@@ -1088,6 +1090,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         }
         if let row = rowFor(id) as? CodeRowView {
             row.beginEditing(caret: caret)
+            layoutRows()
         }
         delegate?.editor(self, didChangeMode: mode)
         setActive()
@@ -1120,6 +1123,9 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
                 searchQuery: nil,
                 baseDirectory: session.url.deletingLastPathComponent()
             )
+            // Lay out right away so an empty node's text view becomes visible (and its caret can blink)
+            // before any character is typed.
+            layoutRows()
             row.beginEditing(caret: caret)
         }
         delegate?.editor(self, didChangeMode: mode)

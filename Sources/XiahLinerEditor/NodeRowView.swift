@@ -247,6 +247,10 @@ final class BulletRowView: RowView {
         cursorColumn != nil && !cursorRect.isEmpty
     }
 
+    /// Testing helpers for the editing text view of an empty node.
+    var isTextViewHiddenForTesting: Bool { textView.isHidden }
+    var textViewHeightForTesting: CGFloat { textView.frame.height }
+
     init(nodeID: UUID, delegate: RowActionDelegate) {
         self.actionDelegate = delegate
         super.init(nodeID: nodeID)
@@ -382,6 +386,7 @@ final class BulletRowView: RowView {
         cursorColumn = nil
         cursorRect = .zero
         needsDisplay = true
+        textView.isHidden = false
         textView.isEditable = true
         textView.isSelectable = true
         updateTextAppearance()

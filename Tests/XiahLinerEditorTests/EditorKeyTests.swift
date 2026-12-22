@@ -1369,6 +1369,42 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(session.document.node(id: session.document.nodes[0].children[0].id)?.codeBlock?.content, "    # def f():\n        pass")
     }
 
+    func testEmptyNodeEditingShowsVisibleCaretInsteadOfOnlyRowHighlight() {
+        // New node via o: the text view used to stay hidden until the first character was typed,
+        // so an empty node in INSERT showed only the row highlight (no caret at all).
+        press("o")
+        XCTAssertEqual(editor.mode, .insert)
+        let newID = editor.currentID!
+        XCTAssertEqual(currentText, "")
+        let row = editor.bulletRowForTesting(newID)!
+        XCTAssertFalse(row.isTextViewHiddenForTesting, "empty node being edited must show its text view (and caret)")
+        XCTAssertGreaterThan(row.textViewHeightForTesting, 14)
+        XCTAssertNotNil(activeTextView)
+        XCTAssertFalse(editor.isCursorVisibleForTesting, "the NORMAL block cursor is replaced by the text caret in INSERT")
+
+        type("hello")
+        XCTAssertEqual(currentText, "hello")
+        XCTAssertFalse(row.isTextViewHiddenForTesting)
+        pressEscape()
+        XCTAssertTrue(editor.isCursorVisibleForTesting)
+
+        // An existing empty node opened with i also shows the caret right away.
+        loadMarkdown("- \n- B\n")
+        XCTAssertEqual(currentText, "")
+        XCTAssertTrue(editor.isCursorVisibleForTesting)
+        press("i")
+        XCTAssertEqual(editor.mode, .insert)
+        let emptyRow = editor.bulletRowForTesting(editor.currentID!)!
+        XCTAssertFalse(emptyRow.isTextViewHiddenForTesting)
+        XCTAssertGreaterThan(emptyRow.textViewHeightForTesting, 14)
+        XCTAssertNotNil(activeTextView)
+        type("first")
+        XCTAssertEqual(currentText, "first")
+        pressEscape()
+        XCTAssertEqual(session.document.nodes[0].text, "first")
+        XCTAssertEqual(session.document.nodes[1].text, "B")
+    }
+
     // MARK: - NORMAL-mode cursor position
 
     private func loadMarkdown(_ markdown: String) {
