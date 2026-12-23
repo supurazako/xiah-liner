@@ -686,8 +686,12 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             setPendingKeys("z")
         case "d":
             setPendingKeys("d")
+        case "c":
+            setPendingKeys("c")
         case "y":
             setPendingKeys("y")
+        case "r":
+            setPendingKeys("r")
         case "p":
             paste(below: true)
         case "P":
@@ -766,30 +770,48 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             default:
                 unknownKey("z \(key)")
             }
-        case "d":
+        case "d", "c", "y":
+            if key == "i" || key == "a" {
+                setPendingKeys(prefix + key)
+                return
+            }
             setPendingKeys(nil)
-            switch key {
+            switch prefix {
             case "d":
-                if let id = currentID { deleteNodes([id]) }
-            case "j":
-                deleteNodes(siblingIDs(offset: 1))
-            case "k":
-                deleteNodes(siblingIDs(offset: -1))
-            default:
-                unknownKey("d \(key)")
-            }
-        case "y":
-            setPendingKeys(nil)
-            switch key {
+                switch key {
+                case "d":
+                    if let id = currentID { deleteNodes([id]) }
+                case "j":
+                    deleteNodes(siblingIDs(offset: 1))
+                case "k":
+                    deleteNodes(siblingIDs(offset: -1))
+                default:
+                    unknownKey("d \(key)")
+                }
             case "y":
-                if let id = currentID { yankNodes([id]) }
-            case "j":
-                yankNodes(siblingIDs(offset: 1))
-            case "k":
-                yankNodes(siblingIDs(offset: -1))
+                switch key {
+                case "y":
+                    if let id = currentID { yankNodes([id]) }
+                case "j":
+                    yankNodes(siblingIDs(offset: 1))
+                case "k":
+                    yankNodes(siblingIDs(offset: -1))
+                default:
+                    unknownKey("y \(key)")
+                }
             default:
-                unknownKey("y \(key)")
+                unknownKey("c \(key)")
             }
+        case "di", "da", "ci", "ca", "yi", "ya":
+            setPendingKeys(nil)
+            guard let op = prefix.first.map(String.init), isTextObjectKey(key) else {
+                unknownKey("\(prefix) \(key)")
+                return
+            }
+            performTextObject(op: op, inner: prefix.hasSuffix("i"), key: key)
+        case "r":
+            setPendingKeys(nil)
+            replaceCharacterAtCursor(with: key)
         case "ctrl+w":
             setPendingKeys(nil)
             switch lower {
@@ -1202,6 +1224,323 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         focus()
     }
 
+    // MARK: - Text objects (diw / daw / ciw / yiw / di" / di( ...)
+
+    private func isTextObjectKey(_ key: String) -> Bool {
+        switch key {
+        case "w", "\"", "'", "`", "(", ")", "b", "[", "]", "{", "}", "B":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func textClass(of unit: unichar) -> Int {
+        if isWhitespaceUnit(unit) { return 0 }
+        if isWordUnit(unit) { return 1 }
+        return 2
+    }
+
+    private func wordRange(in ns: NSString, at index: Int, inner: Bool) -> NSRange? {
+        let length = ns.length
+        guard length > 0 else { return nil }
+        let cursor = min(max(index, 0), length - 1)
+        let cls = textClass(of: ns.character(at: cursor))
+        var start = cursor
+        while start > 0, textClass(of: ns.character(at: start - 1)) == cls { start -= 1 }
+        var end = cursor + 1
+        while end < length, textClass(of: ns.character(at: end)) == cls { end += 1 }
+        if !inner {
+            // Vim's `aw`: include trailing whitespace, or leading whitespace at the end of a line.
+            let beforeTrailing = end
+            while end < length, isWhitespaceUnit(ns.character(at: end)) { end += 1 }
+            if end == beforeTrailing {
+                while start > 0, isWhitespaceUnit(ns.character(at: start - 1)) { start -= 1 }
+            }
+        }
+        return NSRange(location: start, length: end - start)
+    }
+
+    private func quoteRange(in ns: NSString, at index: Int, quote: unichar, inner: Bool) -> NSRange? {
+        let length = ns.length
+        guard length > 0 else { return nil }
+        let cursor = min(max(index, 0), length - 1)
+        var lineStart = cursor
+        while lineStart > 0, ns.character(at: lineStart - 1) != 0x0A { lineStart -= 1 }
+        var lineEnd = cursor
+        while lineEnd < length, ns.character(at: lineEnd) != 0x0A { lineEnd += 1 }
+        var positions: [Int] = []
+        var i = lineStart
+        while i < lineEnd {
+            if ns.character(at: i) == quote {
+                var backslashes = 0
+                var j = i - 1
+                while j >= lineStart, ns.character(at: j) == 0x5C {
+                    backslashes += 1
+                    j -= 1
+                }
+                if backslashes % 2 == 0 { positions.append(i) }
+            }
+            i += 1
+        }
+        var pair: (Int, Int)?
+        var p = 0
+        while p + 1 < positions.count {
+            let open = positions[p]
+            let close = positions[p + 1]
+            if cursor <= close {
+                pair = (open, close)
+                break
+            }
+            p += 2
+        }
+        guard let pair else { return nil }
+        if inner {
+            return NSRange(location: pair.0 + 1, length: max(0, pair.1 - pair.0 - 1))
+        }
+        return NSRange(location: pair.0, length: pair.1 - pair.0 + 1)
+    }
+
+    private func bracketRange(in ns: NSString, at index: Int, open: unichar, close: unichar, inner: Bool) -> NSRange? {
+        let length = ns.length
+        guard length > 0 else { return nil }
+        let cursor = min(max(index, 0), length - 1)
+        var scan = cursor
+        if ns.character(at: cursor) == close { scan = cursor - 1 }
+        var depth = 0
+        var openIndex = -1
+        var i = scan
+        while i >= 0 {
+            let c = ns.character(at: i)
+            if c == close {
+                depth += 1
+            } else if c == open {
+                if depth == 0 {
+                    openIndex = i
+                    break
+                }
+                depth -= 1
+            }
+            i -= 1
+        }
+        if openIndex < 0 {
+            var j = cursor
+            while j < length, ns.character(at: j) != open { j += 1 }
+            guard j < length else { return nil }
+            openIndex = j
+        }
+        var matchDepth = 0
+        var closeIndex = -1
+        var k = openIndex
+        while k < length {
+            let c = ns.character(at: k)
+            if c == open {
+                matchDepth += 1
+            } else if c == close {
+                matchDepth -= 1
+                if matchDepth == 0 {
+                    closeIndex = k
+                    break
+                }
+            }
+            k += 1
+        }
+        guard closeIndex >= 0 else { return nil }
+        if inner {
+            return NSRange(location: openIndex + 1, length: max(0, closeIndex - openIndex - 1))
+        }
+        return NSRange(location: openIndex, length: closeIndex - openIndex + 1)
+    }
+
+    private func textObjectRange(in text: String, cursor: Int, inner: Bool, key: String) -> NSRange? {
+        let ns = text as NSString
+        switch key {
+        case "w":
+            return wordRange(in: ns, at: cursor, inner: inner)
+        case "\"":
+            return quoteRange(in: ns, at: cursor, quote: 0x22, inner: inner)
+        case "'":
+            return quoteRange(in: ns, at: cursor, quote: 0x27, inner: inner)
+        case "`":
+            return quoteRange(in: ns, at: cursor, quote: 0x60, inner: inner)
+        case "(", ")", "b":
+            return bracketRange(in: ns, at: cursor, open: 0x28, close: 0x29, inner: inner)
+        case "[", "]":
+            return bracketRange(in: ns, at: cursor, open: 0x5B, close: 0x5D, inner: inner)
+        case "{", "}", "B":
+            return bracketRange(in: ns, at: cursor, open: 0x7B, close: 0x7D, inner: inner)
+        default:
+            return nil
+        }
+    }
+
+    private func performTextObject(op: String, inner: Bool, key: String) {
+        guard mode == .normal, let id = currentID, let node = session.document.node(id: id) else { return }
+
+        if case .codeBlock(let block) = node.kind {
+            guard block.filePath == nil else {
+                showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
+                return
+            }
+            let ns = block.content as NSString
+            guard ns.length > 0 else {
+                showMessage("対象がありません")
+                return
+            }
+            let cursor = min(max(codeCursorColumn, 0), ns.length - 1)
+            guard let range = textObjectRange(in: block.content, cursor: cursor, inner: inner, key: key) else {
+                showMessage("テキストオブジェクトが見つかりません")
+                return
+            }
+            if op == "y" {
+                let text = ns.substring(with: range)
+                copyToClipboard(text)
+                showMessage("\(text.count) 文字をコピーしました")
+                return
+            }
+            if op == "d", range.length == 0 {
+                showMessage("削除する文字がありません")
+                return
+            }
+            let newContent = ns.replacingCharacters(in: range, with: "")
+            pushUndoSnapshot()
+            var document = session.document
+            document.update(id: id) { node in
+                guard case .codeBlock(var block) = node.kind else { return }
+                block.content = newContent
+                node.kind = .codeBlock(block)
+                node.text = newContent
+            }
+            session.setDocument(document)
+            codePreferredColumn = range.location
+            reloadRows()
+            if op == "c" {
+                enterCodeEditing(caret: .index(range.location), pushUndo: false)
+            } else {
+                scrollCurrentToVisible()
+                focus()
+            }
+            return
+        }
+
+        guard node.isBullet else {
+            showMessage("このノードは編集できません")
+            return
+        }
+        let mapping = InlineRenderer.renderMapping(node.text)
+        guard mapping.renderedLength > 0 else {
+            showMessage("対象がありません")
+            return
+        }
+        let renderedCursor = min(max(cursorColumn, 0), mapping.renderedLength - 1)
+        let rawCursor = mapping.rawStart(forRenderedOffset: renderedCursor)
+        guard let range = textObjectRange(in: node.text, cursor: rawCursor, inner: inner, key: key) else {
+            showMessage("テキストオブジェクトが見つかりません")
+            return
+        }
+        let ns = node.text as NSString
+        if op == "y" {
+            let text = ns.substring(with: range)
+            copyToClipboard(text)
+            showMessage("\(text.count) 文字をコピーしました")
+            return
+        }
+        if op == "d", range.length == 0 {
+            showMessage("削除する文字がありません")
+            return
+        }
+        let newText = ns.replacingCharacters(in: range, with: "")
+        pushUndoSnapshot()
+        var document = session.document
+        document.update(id: id) { $0.text = newText }
+        session.setDocument(document)
+        let newMapping = InlineRenderer.renderMapping(newText)
+        preferredColumn = newMapping.renderedOffset(forRawOffset: range.location)
+        reloadRows()
+        if op == "c" {
+            enterInsert(caret: .index(range.location), pushUndo: false)
+        } else {
+            scrollCurrentToVisible()
+            focus()
+        }
+    }
+
+    // MARK: - r (replace character)
+
+    private func replaceCharacterAtCursor(with replacement: String) {
+        guard mode == .normal, let id = currentID, let node = session.document.node(id: id), !replacement.isEmpty else { return }
+
+        if case .codeBlock(let block) = node.kind {
+            guard block.filePath == nil else {
+                showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
+                return
+            }
+            let ns = block.content as NSString
+            let length = ns.length
+            guard length > 0 else {
+                showMessage("置換する文字がありません")
+                return
+            }
+            var index = min(max(codeCursorColumn, 0), length - 1)
+            let unit = ns.character(at: index)
+            if unit >= 0xDC00, unit <= 0xDFFF, index > 0 {
+                let previous = ns.character(at: index - 1)
+                if previous >= 0xD800, previous <= 0xDBFF { index -= 1 }
+            }
+            let startUnit = ns.character(at: index)
+            var count = 1
+            if startUnit >= 0xD800, startUnit <= 0xDBFF, index + 1 < length {
+                let low = ns.character(at: index + 1)
+                if low >= 0xDC00, low <= 0xDFFF { count = 2 }
+            }
+            let newContent = ns.replacingCharacters(in: NSRange(location: index, length: count), with: replacement)
+            pushUndoSnapshot()
+            var document = session.document
+            document.update(id: id) { node in
+                guard case .codeBlock(var block) = node.kind else { return }
+                block.content = newContent
+                node.kind = .codeBlock(block)
+                node.text = newContent
+            }
+            session.setDocument(document)
+            codePreferredColumn = index
+            reloadRows()
+            scrollCurrentToVisible()
+            focus()
+            return
+        }
+
+        guard node.isBullet else {
+            showMessage("このノードは編集できません")
+            return
+        }
+        let mapping = InlineRenderer.renderMapping(node.text)
+        guard mapping.renderedLength > 0, cursorColumn >= 0, cursorColumn < mapping.renderedLength else {
+            showMessage("置換する文字がありません")
+            return
+        }
+        var rawStart = mapping.rawStart(forRenderedOffset: cursorColumn)
+        let rawEnd = mapping.rawEnd(forRenderedOffset: cursorColumn)
+        let ns = node.text as NSString
+        if rawEnd == rawStart + 1, rawStart > 0, rawStart < ns.length {
+            let unit = ns.character(at: rawStart)
+            let previous = ns.character(at: rawStart - 1)
+            if unit >= 0xDC00, unit <= 0xDFFF, previous >= 0xD800, previous <= 0xDBFF {
+                rawStart -= 1
+            }
+        }
+        guard rawEnd > rawStart, NSMaxRange(NSRange(location: rawStart, length: rawEnd - rawStart)) <= ns.length else { return }
+        let newText = ns.replacingCharacters(in: NSRange(location: rawStart, length: rawEnd - rawStart), with: replacement)
+        pushUndoSnapshot()
+        var document = session.document
+        document.update(id: id) { $0.text = newText }
+        session.setDocument(document)
+        preferredColumn = cursorColumn
+        reloadRows()
+        scrollCurrentToVisible()
+        focus()
+    }
+
     /// Raw Markdown caret offset for starting INSERT mode at the cursor.
     private func rawCaretOffset(for start: InsertStart) -> Int {
         guard let mapping = currentMapping() else { return 0 }
@@ -1239,13 +1578,13 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     }
 
     /// Enters INSERT mode for a plain (non file-referenced) code block.
-    private func enterCodeEditing(caret: InsertCaret) {
+    private func enterCodeEditing(caret: InsertCaret, pushUndo: Bool = true) {
         guard let id = currentID, let node = session.document.node(id: id), case .codeBlock(let block) = node.kind else { return }
         guard block.filePath == nil else {
             showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
             return
         }
-        pushUndoSnapshot()
+        if pushUndo { pushUndoSnapshot() }
         mode = .insert
         visualAnchorID = nil
         if pendingKeys != nil { setPendingKeys(nil) }

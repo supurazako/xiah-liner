@@ -513,7 +513,7 @@ final class EditorKeyTests: XCTestCase {
         // yy on A (subtree), then p below C.
         press("y")
         XCTAssertEqual(editor.pendingKeys, "y")
-        XCTAssertEqual(delegate.pendingHints.last?.map(\.keys), ["y", "j", "k"])
+        XCTAssertEqual(delegate.pendingHints.last?.map(\.keys), ["y", "j", "k", "i", "a"])
         press("y")
         let yanked = NSPasteboard.general.string(forType: .string) ?? ""
         XCTAssertTrue(yanked.contains("- A"), yanked)
@@ -1810,6 +1810,124 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(editor.mode, .normal)
         press("u")
         XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let x = 1;")
+    }
+
+    func testTextObjectsWordOperationsOnBullet() {
+        loadMarkdown("- alpha beta gamma\n")
+        press("d"); press("i"); press("w")
+        XCTAssertEqual(currentText, " beta gamma")
+        XCTAssertEqual(editor.mode, .normal)
+        press("u")
+        XCTAssertEqual(currentText, "alpha beta gamma")
+
+        // `daw` also removes the trailing whitespace.
+        press("d"); press("a"); press("w")
+        XCTAssertEqual(currentText, "beta gamma")
+        press("u")
+        XCTAssertEqual(currentText, "alpha beta gamma")
+
+        // `ciw` deletes the word and enters INSERT at the deletion point.
+        press("w")
+        press("c"); press("i"); press("w")
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertEqual(currentText, "alpha  gamma")
+        type("BETA")
+        pressEscape()
+        XCTAssertEqual(currentText, "alpha BETA gamma")
+
+        // `yiw` copies the word under the cursor to the clipboard.
+        press("0")
+        press("w")
+        press("y"); press("i"); press("w")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "BETA")
+
+        // `caw` replaces the word together with its trailing space.
+        loadMarkdown("- one two three\n")
+        press("w")
+        press("c"); press("a"); press("w")
+        XCTAssertEqual(currentText, "one three")
+        type("2 ")
+        pressEscape()
+        XCTAssertEqual(currentText, "one 2 three")
+    }
+
+    func testTextObjectsQuotesAndBrackets() {
+        loadMarkdown("- say \"hello world\" now\n- call(a, (b + c), d)\n")
+        press("0")
+        for _ in 0..<4 { press("l") }
+        press("d"); press("i"); press("\"")
+        XCTAssertEqual(currentText, "say \"\" now")
+        press("u")
+        XCTAssertEqual(currentText, "say \"hello world\" now")
+
+        press("0")
+        for _ in 0..<4 { press("l") }
+        press("d"); press("a"); press("\"")
+        XCTAssertEqual(currentText, "say  now")
+        press("u")
+        XCTAssertEqual(currentText, "say \"hello world\" now")
+
+        press("j")
+        press("0")
+        for _ in 0..<5 { press("l") }
+        press("d"); press("i"); press("(")
+        XCTAssertEqual(currentText, "call()")
+        press("u")
+        XCTAssertEqual(currentText, "call(a, (b + c), d)")
+
+        press("0")
+        for _ in 0..<9 { press("l") }
+        press("d"); press("i"); press("(")
+        XCTAssertEqual(currentText, "call(a, (), d)")
+    }
+
+    func testTextObjectsAndReplaceInCodeBlock() {
+        loadMarkdown("""
+        - code
+          ```rust
+          let value = "hello world";
+          ```
+        - next
+        """)
+        press("j")
+        let codeID = editor.currentID!
+        press("d"); press("i"); press("w")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, " value = \"hello world\";")
+        XCTAssertEqual(editor.mode, .normal)
+        press("u")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = \"hello world\";")
+
+        // `r` replaces the character under the cursor and stays in NORMAL.
+        press("r"); press("L")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "Let value = \"hello world\";")
+        XCTAssertEqual(editor.mode, .normal)
+        press("u")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = \"hello world\";")
+
+        // `ciw` inside a code block enters INSERT on the changed content.
+        press("w")
+        press("c"); press("i"); press("w")
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let  = \"hello world\";")
+        typeCode("x")
+        pressEscape()
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let x = \"hello world\";")
+    }
+
+    func testRReplacesCharacterUnderCursorInBullet() {
+        loadMarkdown("- abc\n- a😀b\n")
+        press("r"); press("X")
+        XCTAssertEqual(currentText, "Xbc")
+        XCTAssertEqual(editor.cursorColumnForTesting, 0)
+        press("u")
+        XCTAssertEqual(currentText, "abc")
+
+        press("j")
+        press("0")
+        press("l") // emoji
+        press("r"); press("Z")
+        XCTAssertEqual(currentText, "aZb")
+        XCTAssertEqual(editor.mode, .normal)
     }
 
     func testFontSizeChangeRelayoutsRowsWithoutChangingDocument() {

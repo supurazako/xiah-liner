@@ -74,12 +74,25 @@ public enum Keymap {
         h("J", "ノードを下に移動", "部分木ごと。Alt+Shift+↓ も同じ", category: "編集"),
         h("K", "ノードを上に移動", "部分木ごと。Alt+Shift+↑ も同じ", category: "編集"),
         h("x", "カーソル位置の文字を削除", "NORMAL モード。コードブロック内でも可（Undo 可）", category: "編集"),
+        h("r{char}", "カーソル位置の文字を置換", "r の次に押した 1 文字に置き換える（Undo 可）", category: "編集", sequence: ["r", "char"]),
         h("dd", "ノードを削除（切り取り）", "部分木ごと。クリップボードにも入る", category: "編集", sequence: ["d", "d"]),
         h("dj", "現在と次の兄弟を削除", "", category: "編集", sequence: ["d", "j"]),
         h("dk", "現在と前の兄弟を削除", "", category: "編集", sequence: ["d", "k"]),
         h("yy", "ノードをコピー（Markdown）", "部分木を Markdown としてクリップボードへ", category: "編集", sequence: ["y", "y"]),
         h("yj", "現在と次の兄弟をコピー", "", category: "編集", sequence: ["y", "j"]),
         h("yk", "現在と前の兄弟をコピー", "", category: "編集", sequence: ["y", "k"]),
+        h("di", "内側のテキストを削除", "次に w（単語）/ \" ' `（引用符）/ ( [ {（括弧）など", category: "編集", sequence: ["d", "i"]),
+        h("da", "テキストを削除（周囲の空白・記号含む）", "次に w / \" ' ` / ( [ { など", category: "編集", sequence: ["d", "a"]),
+        h("diw", "単語を削除（内側）", "ciw / yiw も同様。単語以外に引用符や括弧も可", category: "編集", sequence: ["d", "i", "w"]),
+        h("daw", "単語を削除（空白含む）", "", category: "編集", sequence: ["d", "a", "w"]),
+        h("ci", "内側のテキストを変更", "削除して INSERT モードへ。次に w / \" ' ` / ( [ { など", category: "編集", sequence: ["c", "i"]),
+        h("ca", "テキストを変更（周囲の空白・記号含む）", "次に w / \" ' ` / ( [ { など", category: "編集", sequence: ["c", "a"]),
+        h("ciw", "単語を変更", "削除して INSERT モードへ", category: "編集", sequence: ["c", "i", "w"]),
+        h("caw", "単語を変更（空白含む）", "", category: "編集", sequence: ["c", "a", "w"]),
+        h("yi", "内側のテキストをコピー", "次に w / \" ' ` / ( [ { など", category: "編集", sequence: ["y", "i"]),
+        h("ya", "テキストをコピー（周囲の空白・記号含む）", "次に w / \" ' ` / ( [ { など", category: "編集", sequence: ["y", "a"]),
+        h("yiw", "単語をコピー（内側）", "クリップボードへ", category: "編集", sequence: ["y", "i", "w"]),
+        h("yaw", "単語をコピー（空白含む）", "", category: "編集", sequence: ["y", "a", "w"]),
         h("p", "下に貼り付け", "コピーしたノード、またはクリップボードの内容", category: "編集"),
         h("P", "上に貼り付け", "", category: "編集"),
         h("u", "元に戻す（Undo）", "Cmd+Z でも可", category: "編集"),
@@ -152,10 +165,15 @@ public enum Keymap {
     /// Hints that can follow `prefix` (which-key popup). The returned hints have `keys`
     /// replaced by just the remaining key(s) so they can be shown next to the prefix.
     public static func hints(forPrefix prefix: String) -> [KeyHint] {
-        let normalized = prefix.lowercased()
+        let tokens = prefix.lowercased().split(separator: " ").map(String.init)
+        guard !tokens.isEmpty else { return [] }
         return all.compactMap { hint in
-            guard hint.sequence.count >= 2, hint.sequence.first?.lowercased() == normalized else { return nil }
-            let remainder = hint.sequence.dropFirst().joined(separator: " ")
+            guard hint.sequence.count > tokens.count else { return nil }
+            // First-level prefixes show only one more key (diw etc. appear after `di`).
+            if tokens.count == 1, hint.sequence.count != 2 { return nil }
+            let matched = hint.sequence.prefix(tokens.count).map { $0.lowercased() }
+            guard Array(matched) == tokens else { return nil }
+            let remainder = hint.sequence.dropFirst(tokens.count).joined(separator: " ")
             return KeyHint(keys: remainder, sequence: hint.sequence, title: hint.title, detail: hint.detail, category: hint.category)
         }
     }
