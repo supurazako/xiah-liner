@@ -116,7 +116,23 @@ public enum MarkdownDocument {
                 continue
             }
 
-            // 3. Continuation line of the previous bullet (line break inside a node).
+            // 3. Pipe table (header row + separator row + optional body rows).
+            if rest.first == "|", let parsedTable = parseTable(lines: lines, startingAt: index) {
+                flushRaw()
+                while let top = stack.last, top.indent >= info.columns { stack.removeLast() }
+                let tableNode = Node(kind: .table(parsedTable.table), text: "")
+                if let owner = stack.last {
+                    let childCount = document.node(at: owner.path)?.children.count ?? 0
+                    document.insert(tableNode, at: owner.path + [childCount])
+                } else {
+                    document.insert(tableNode, at: [document.nodes.count])
+                }
+                lastBullet = nil
+                index = parsedTable.nextIndex
+                continue
+            }
+
+            // 4. Continuation line of the previous bullet (line break inside a node).
             if let last = lastBullet, info.columns >= last.indent + 2 {
                 let continuation = String(rest).trimmingCharacters(in: .whitespaces)
                 document.update(at: last.path) { node in
@@ -126,7 +142,7 @@ public enum MarkdownDocument {
                 continue
             }
 
-            // 4. Anything else: keep verbatim as raw text.
+            // 5. Anything else: keep verbatim as raw text.
             if rawBuffer.isEmpty { lastBullet = nil }
             rawBuffer.append(line)
             index += 1
@@ -175,6 +191,42 @@ public enum MarkdownDocument {
                 }
                 lines.append(fenceIndent + "```")
 
+            case .table(let table):
+                // A table that is a child of a bullet at depth-1 lives at the bullet's content column.
+                let indent = String(repeating: "  ", count: depth)
+                let columns = table.columnCount
+                guard columns > 0 else { break }
+
+                func normalized(_ cells: [String]) -> [String] {
+                    var result = cells.map { cell in
+                        cell.replacingOccurrences(of: "|", with: "\\|")
+                            .replacingOccurrences(of: "\n", with: " ")
+                    }
+                    if result.count < columns {
+                        result += Array(repeating: "", count: columns - result.count)
+                    }
+                    if result.count > columns {
+                        result = Array(result.prefix(columns))
+                    }
+                    return result
+                }
+                func rowLine(_ cells: [String]) -> String {
+                    indent + "| " + cells.joined(separator: " | ") + " |"
+                }
+
+                lines.append(rowLine(normalized(table.header)))
+                let separator: [String] = (0..<columns).map { index in
+                    switch table.alignment(forColumn: index) {
+                    case .left: return "---"
+                    case .center: return ":---:"
+                    case .right: return "---:"
+                    }
+                }
+                lines.append(rowLine(separator))
+                for row in table.rows {
+                    lines.append(rowLine(normalized(row)))
+                }
+
             case .raw(let text):
                 lines.append(contentsOf: text.components(separatedBy: "\n"))
             }
@@ -189,6 +241,87 @@ public enum MarkdownDocument {
         }
         if lines.isEmpty { return "" }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: - Pipe tables
+
+    /// Parses consecutive lines that start with `|` (after indentation) into a table.
+    /// Returns nil when there is no valid header + separator pair, so malformed text stays raw.
+    private static func parseTable(lines: [String], startingAt start: Int) -> (table: Node.Table, nextIndex: Int)? {
+        var cursor = start
+        var rawRows: [[String]] = []
+        while cursor < lines.count {
+            let line = lines[cursor]
+            let info = indentInfo(line[...])
+            let rest = line[info.end...]
+            guard rest.first == "|" else { break }
+            rawRows.append(splitTableRow(String(rest)))
+            cursor += 1
+        }
+        guard rawRows.count >= 2 else { return nil }
+        let header = rawRows[0]
+        guard let alignments = parseTableSeparator(rawRows[1], expectedColumns: header.count) else { return nil }
+        var rows: [[String]] = []
+        for raw in rawRows.dropFirst(2) {
+            var cells = raw
+            if cells.count < header.count {
+                cells += Array(repeating: "", count: header.count - cells.count)
+            }
+            if cells.count > header.count {
+                cells = Array(cells.prefix(header.count))
+            }
+            rows.append(cells)
+        }
+        return (Node.Table(header: header, alignments: alignments, rows: rows), cursor)
+    }
+
+    private static func splitTableRow(_ line: String) -> [String] {
+        var text = line.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("|") { text.removeFirst() }
+        if text.hasSuffix("|") { text.removeLast() }
+        let characters = Array(text)
+        var cells: [String] = []
+        var current = ""
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            if character == "\\", index + 1 < characters.count, characters[index + 1] == "|" {
+                current.append("|")
+                index += 2
+                continue
+            }
+            if character == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(character)
+            }
+            index += 1
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+
+    private static func parseTableSeparator(_ cells: [String], expectedColumns: Int) -> [Node.ColumnAlignment]? {
+        guard expectedColumns > 0, cells.count == expectedColumns else { return nil }
+        var alignments: [Node.ColumnAlignment] = []
+        for raw in cells {
+            var cell = raw.trimmingCharacters(in: .whitespaces)
+            guard !cell.isEmpty else { return nil }
+            let leading = cell.hasPrefix(":")
+            let trailing = cell.hasSuffix(":")
+            if leading { cell.removeFirst() }
+            if trailing, !cell.isEmpty { cell.removeLast() }
+            guard !cell.isEmpty, cell.allSatisfy({ $0 == "-" }) else { return nil }
+            if leading && trailing {
+                alignments.append(.center)
+            } else if trailing {
+                alignments.append(.right)
+            } else {
+                alignments.append(.left)
+            }
+        }
+        return alignments
     }
 
     // MARK: - Line helpers

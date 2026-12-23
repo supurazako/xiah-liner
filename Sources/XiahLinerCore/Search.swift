@@ -10,6 +10,8 @@ public enum DocumentSearch {
             return Node.plainText(from: node.text)
         case .codeBlock(let block):
             return block.content
+        case .table(let table):
+            return ([table.header] + table.rows).flatMap { $0 }.joined(separator: " ")
         case .raw(let text):
             return text
         }

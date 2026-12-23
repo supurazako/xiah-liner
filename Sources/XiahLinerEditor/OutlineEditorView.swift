@@ -316,7 +316,9 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     }
 
     /// Titles of the rows currently shown in the view (used by tests).
-    var visibleNodeTitlesForTesting: [String] { visibleNodes.map(\.node.text) }
+    var visibleNodeTitlesForTesting: [String] {
+        visibleNodes.map { $0.node.isBullet ? $0.node.text : $0.node.displayTitle }
+    }
     /// The code row view for `nodeID` (used by tests).
     func codeRowForTesting(_ nodeID: UUID) -> CodeRowView? { rowFor(nodeID) as? CodeRowView }
     /// The bullet row view for `nodeID` (used by tests).
@@ -396,6 +398,10 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
                 let codeRow = CodeRowView(nodeID: item.id, delegate: self, session: session)
                 codeRow.configure(node: item.node, depth: item.depth, isCurrent: item.id == currentID)
                 row = codeRow
+            case .table:
+                let tableRow = TableRowView(nodeID: item.id, delegate: self)
+                tableRow.configure(node: item.node, depth: item.depth, isCurrent: item.id == currentID)
+                row = tableRow
             case .raw:
                 let rawRow = RawRowView(nodeID: item.id, delegate: self)
                 rawRow.configure(node: item.node, depth: item.depth)

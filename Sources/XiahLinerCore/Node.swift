@@ -11,8 +11,36 @@ public struct Node: Identifiable, Equatable, Sendable {
         case bullet(checkbox: Bool?)
         /// A fenced code block. When `filePath` is set the block is a live view of that file.
         case codeBlock(CodeBlock)
+        /// A pipe table (Markdown table) rendered as a grid. Read-only for now.
+        case table(Table)
         /// Any line(s) the outliner does not understand. Preserved verbatim.
         case raw(String)
+    }
+
+    public enum ColumnAlignment: String, Equatable, Sendable, Codable {
+        case left
+        case center
+        case right
+    }
+
+    public struct Table: Equatable, Sendable {
+        public var header: [String]
+        public var alignments: [ColumnAlignment]
+        public var rows: [[String]]
+
+        public init(header: [String] = [], alignments: [ColumnAlignment] = [], rows: [[String]] = []) {
+            self.header = header
+            self.alignments = alignments
+            self.rows = rows
+        }
+
+        public var columnCount: Int {
+            max(header.count, rows.map(\.count).max() ?? 0, alignments.count)
+        }
+
+        public func alignment(forColumn index: Int) -> ColumnAlignment {
+            index < alignments.count ? alignments[index] : .left
+        }
     }
 
     public struct CodeBlock: Equatable, Sendable {
@@ -98,6 +126,16 @@ public struct Node: Identifiable, Equatable, Sendable {
         }
     }
 
+    public var table: Table? {
+        get {
+            if case .table(let table) = kind { return table }
+            return nil
+        }
+        set {
+            if let newValue { kind = .table(newValue) }
+        }
+    }
+
     /// First line of the node as human readable plain text (for breadcrumbs, `:cd`, etc.).
     public var displayTitle: String {
         switch kind {
@@ -108,6 +146,10 @@ public struct Node: Identifiable, Equatable, Sendable {
         case .codeBlock(let block):
             if let path = block.filePath { return "code: \(path)" }
             return block.language.isEmpty ? "code" : "code: \(block.language)"
+        case .table(let table):
+            let columns = table.header.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if columns.isEmpty { return "表（\(table.rows.count)行）" }
+            return "表: " + columns.joined(separator: " / ")
         case .raw:
             return "(raw)"
         }

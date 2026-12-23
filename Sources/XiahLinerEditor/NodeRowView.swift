@@ -1110,6 +1110,207 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     var isCodeCursorVisibleForTesting: Bool { codeCursorColumn != nil && !cursorRect.isEmpty }
 }
 
+// MARK: - TableRowView
+
+/// Renders a Markdown pipe table as a grid (header + body rows). Read-only; selecting the row
+/// works like any other node (dd / yy / zoom etc. operate on the table node).
+final class TableRowView: RowView {
+
+    private weak var actionDelegate: RowActionDelegate?
+    private var table = Node.Table()
+    private var depth = 0
+    private var isCurrent = false
+    private var boxRect = NSRect.zero
+    private var columnWidths: [CGFloat] = []
+    private var rowRects: [NSRect] = []
+    private var renderedRows: [[NSAttributedString]] = []
+    private let cellPaddingX: CGFloat = 10
+    private let cellPaddingY: CGFloat = 6
+
+    init(nodeID: UUID, delegate: RowActionDelegate) {
+        self.actionDelegate = delegate
+        super.init(nodeID: nodeID)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func configure(node: Node, depth: Int, isCurrent: Bool) {
+        guard case .table(let table) = node.kind else { return }
+        self.table = table
+        self.depth = depth
+        self.isCurrent = isCurrent
+        needsDisplay = true
+    }
+
+    override func setCurrent(_ isCurrent: Bool) {
+        self.isCurrent = isCurrent
+        needsDisplay = true
+    }
+
+    private func makeAttributed(_ text: String, header: Bool, alignment: Node.ColumnAlignment) -> NSAttributedString {
+        let font = header ? Theme.tableHeaderFont : Theme.tableFont
+        let rendered = InlineRenderer.render(text, baseFont: font, textColor: Theme.tableTextColor)
+        let result = NSMutableAttributedString(attributedString: rendered)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        paragraph.lineBreakMode = .byWordWrapping
+        switch alignment {
+        case .left: paragraph.alignment = .left
+        case .center: paragraph.alignment = .center
+        case .right: paragraph.alignment = .right
+        }
+        result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+        return result
+    }
+
+    override func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let contentX = 16 + CGFloat(depth) * 22 + 4
+        let available = max(180, width - contentX - 16)
+        let columns = table.columnCount
+        guard columns > 0 else {
+            boxRect = .zero
+            columnWidths = []
+            rowRects = []
+            renderedRows = []
+            return 8
+        }
+
+        // Row 0 is the header.
+        var rawRows: [[String]] = [table.header]
+        for row in table.rows {
+            var cells = row
+            if cells.count < columns { cells += Array(repeating: "", count: columns - cells.count) }
+            rawRows.append(Array(cells.prefix(columns)))
+        }
+        var rowsAttributed: [[NSAttributedString]] = []
+        for (rowIndex, row) in rawRows.enumerated() {
+            var cells: [NSAttributedString] = []
+            for column in 0..<columns {
+                let text = column < row.count ? row[column] : ""
+                cells.append(makeAttributed(text, header: rowIndex == 0, alignment: table.alignment(forColumn: column)))
+            }
+            rowsAttributed.append(cells)
+        }
+        renderedRows = rowsAttributed
+
+        // Natural column widths from single-line measurement, then shrink to fit the available width.
+        var widths = [CGFloat](repeating: 48, count: columns)
+        for (rowIndex, cells) in rowsAttributed.enumerated() {
+            for column in 0..<columns {
+                let size = cells[column].boundingRect(
+                    with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    context: nil
+                ).size
+                let needed = ceil(size.width) + cellPaddingX * 2 + (rowIndex == 0 ? 2 : 0)
+                widths[column] = max(widths[column], needed)
+            }
+        }
+        let naturalTotal = widths.reduce(0, +)
+        if naturalTotal > available {
+            let minWidth: CGFloat = 44
+            let flexible = max(available - minWidth * CGFloat(columns), 0)
+            widths = widths.map { max(minWidth, floor(minWidth + flexible * ($0 / naturalTotal))) }
+            var difference = widths.reduce(0, +) - available
+            while difference > 0, let index = widths.indices.max(by: { widths[$0] < widths[$1] }), widths[index] > minWidth {
+                let step = min(difference, widths[index] - minWidth, 8)
+                widths[index] -= step
+                difference -= step
+            }
+            if difference < 0, !widths.isEmpty {
+                widths[widths.count - 1] += -difference
+            }
+        }
+        columnWidths = widths
+        let tableWidth = widths.reduce(0, +)
+
+        // Row heights depend on wrapped cell text.
+        var rowRects: [NSRect] = []
+        var cursorY: CGFloat = 2
+        for (rowIndex, cells) in rowsAttributed.enumerated() {
+            var maxHeight: CGFloat = rowIndex == 0 ? 24 : 22
+            for column in 0..<columns {
+                let textWidth = max(widths[column] - cellPaddingX * 2, 10)
+                let size = cells[column].boundingRect(
+                    with: NSSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    context: nil
+                ).size
+                maxHeight = max(maxHeight, ceil(size.height) + cellPaddingY * 2)
+            }
+            rowRects.append(NSRect(x: contentX, y: cursorY, width: tableWidth, height: maxHeight))
+            cursorY += maxHeight
+        }
+        self.rowRects = rowRects
+        boxRect = NSRect(x: contentX, y: 2, width: tableWidth, height: cursorY - 2)
+        return boxRect.height + 4
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !boxRect.isEmpty else { return }
+        if visualSelected {
+            Theme.visualRowBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+        } else if isCurrent {
+            Theme.currentRowBackground.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+        }
+
+        let outerPath = NSBezierPath(roundedRect: boxRect, xRadius: 6, yRadius: 6)
+        if let headerRow = rowRects.first {
+            NSGraphicsContext.saveGraphicsState()
+            outerPath.addClip()
+            Theme.tableHeaderBackground.setFill()
+            headerRow.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        // Grid lines.
+        Theme.tableBorder.setStroke()
+        let grid = NSBezierPath()
+        grid.lineWidth = 1
+        for rowRect in rowRects.dropFirst() {
+            grid.move(to: NSPoint(x: boxRect.minX, y: rowRect.minY))
+            grid.line(to: NSPoint(x: boxRect.maxX, y: rowRect.minY))
+        }
+        var xCursor = boxRect.minX
+        if columnWidths.count > 1 {
+            for column in 0..<(columnWidths.count - 1) {
+                xCursor += columnWidths[column]
+                grid.move(to: NSPoint(x: xCursor, y: boxRect.minY))
+                grid.line(to: NSPoint(x: xCursor, y: boxRect.maxY))
+            }
+        }
+        grid.stroke()
+        outerPath.lineWidth = 1
+        Theme.tableBorder.setStroke()
+        outerPath.stroke()
+
+        // Cell text.
+        for (rowIndex, cells) in renderedRows.enumerated() where rowIndex < rowRects.count {
+            let rowRect = rowRects[rowIndex]
+            var cellX = boxRect.minX
+            for column in 0..<min(cells.count, columnWidths.count) {
+                let width = columnWidths[column]
+                let textRect = NSRect(
+                    x: cellX + cellPaddingX,
+                    y: rowRect.minY + cellPaddingY,
+                    width: max(width - cellPaddingX * 2, 10),
+                    height: max(rowRect.height - cellPaddingY * 2, 10)
+                )
+                cells[column].draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+                cellX += width
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        actionDelegate?.rowDidRequestSelect(nodeID)
+    }
+}
+
 // MARK: - RawRowView
 
 final class RawRowView: RowView {

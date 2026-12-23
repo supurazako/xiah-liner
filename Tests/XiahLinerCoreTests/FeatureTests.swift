@@ -194,6 +194,38 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(session.lastSavedText, saved)
     }
 
+    /// Development helper: set XIAH_VALIDATE_MARKDOWN=/path/to/moqumoqu.md to verify that a real
+    /// workspace document is already in canonical XiahLiner Markdown and that /moqumoqu/クリスマス resolves.
+    func testValidateExternalMarkdownWhenRequested() throws {
+        guard let path = ProcessInfo.processInfo.environment["XIAH_VALIDATE_MARKDOWN"], !path.isEmpty else { return }
+        let url = URL(fileURLWithPath: path)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let document = MarkdownDocument.parse(text)
+        let serialized = MarkdownDocument.serialize(document)
+        XCTAssertEqual(serialized, text, "the file should already be in canonical XiahLiner Markdown")
+        XCTAssertEqual(MarkdownDocument.serialize(MarkdownDocument.parse(serialized)), serialized)
+
+        let workspace = Workspace(rootURL: url.deletingLastPathComponent())
+        let target = PathResolver.resolve(
+            "/moqumoqu/クリスマス",
+            workspace: workspace,
+            documents: workspace.documentRefs(),
+            currentDocumentURL: nil,
+            currentDocument: nil,
+            zoomNodeID: nil
+        )
+        XCTAssertNotNil(target, "/moqumoqu/クリスマス should resolve")
+        XCTAssertEqual(target?.documentURL.lastPathComponent, "moqumoqu.md")
+        XCTAssertNotNil(target?.nodeID, "the target should point at the クリスマス node")
+        let christmas = document.nodes.first(where: { $0.text == "クリスマス" })
+        XCTAssertNotNil(christmas, "a top-level クリスマス node should exist")
+        XCTAssertGreaterThan(christmas?.subtreeCount ?? 0, 50, "the Christmas outline should be structured as a tree")
+        let all = document.allNodes()
+        let tableCount = all.filter { $0.table != nil }.count
+        let codeBlockCount = all.filter { $0.codeBlock != nil }.count
+        print("XIAH_VALIDATE nodes=\(all.count) tables=\(tableCount) codeBlocks=\(codeBlockCount) christmasSubtree=\(christmas?.subtreeCount ?? 0)")
+    }
+
     func testWorkspaceStateStoreRoundTrip() throws {
         let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("xiahliner-state-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: stateDir) }

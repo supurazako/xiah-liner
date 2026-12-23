@@ -107,6 +107,57 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(MarkdownDocument.serialize(MarkdownDocument.parse("")), "")
     }
 
+    func testTableInsideBulletRoundTrip() {
+        let markdown = """
+        - 表
+          | 項目 | Basic | Tab5 |
+          | --- | ---: | :---: |
+          | 遅延 | 66.61 ms | 10.42 ms |
+          | 受信 | 35/100 | 100/100 |
+        - 次
+        """
+        let doc = MarkdownDocument.parse(markdown)
+        XCTAssertEqual(doc.nodes.count, 2)
+        XCTAssertTrue(doc.nodes[0].children.count == 1)
+        guard case .table(let table) = doc.nodes[0].children[0].kind else { return XCTFail("expected table") }
+        XCTAssertEqual(table.header, ["項目", "Basic", "Tab5"])
+        XCTAssertEqual(table.alignments, [.left, .right, .center])
+        XCTAssertEqual(table.rows, [["遅延", "66.61 ms", "10.42 ms"], ["受信", "35/100", "100/100"]])
+        XCTAssertEqual(MarkdownDocument.serialize(doc), markdown + "\n")
+        XCTAssertEqual(doc.nodes[0].children[0].displayTitle, "表: 項目 / Basic / Tab5")
+        XCTAssertEqual(DocumentSearch.matchingNodeIDs(query: "66.61", in: doc).count, 1)
+    }
+
+    func testTableEscapedPipesPaddedRowsAndTopLevel() {
+        let markdown = """
+        | A | B |
+        | :---: | --- |
+        | x \\| y | z |
+        | only one |  |
+        """
+        let doc = MarkdownDocument.parse(markdown)
+        guard case .table(let table) = doc.nodes[0].kind else { return XCTFail("expected top-level table") }
+        XCTAssertEqual(table.header, ["A", "B"])
+        XCTAssertEqual(table.alignments, [.center, .left])
+        XCTAssertEqual(table.rows, [["x | y", "z"], ["only one", ""]])
+        let serialized = MarkdownDocument.serialize(doc)
+        XCTAssertEqual(serialized, markdown + "\n")
+        XCTAssertEqual(MarkdownDocument.serialize(MarkdownDocument.parse(serialized)), serialized)
+        XCTAssertTrue(serialized.contains("| x \\| y | z |"), serialized)
+    }
+
+    func testMalformedTableIsKeptAsText() {
+        let markdown = """
+        - メモ
+          | これは表ではない
+          | ただの行
+        """
+        let doc = MarkdownDocument.parse(markdown)
+        XCTAssertTrue(doc.nodes[0].children.isEmpty)
+        XCTAssertEqual(doc.nodes[0].text, "メモ\n| これは表ではない\n| ただの行")
+        XCTAssertEqual(MarkdownDocument.serialize(doc), markdown + "\n")
+    }
+
     func testDisplayTitleStripsInlineMarkup() {
         let node = Node(text: "**太字** と [リンク](https://example.com) と `code`")
         XCTAssertEqual(node.displayTitle, "太字 と リンク と code")

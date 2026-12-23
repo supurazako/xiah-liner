@@ -1452,6 +1452,45 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(session.document.nodes[1].text, "B")
     }
 
+    func testTableNodeRendersAndSupportsNodeOperations() {
+        let markdown = """
+        - 表
+          | 項目 | Basic | Tab5 |
+          | --- | ---: | ---: |
+          | 遅延 | 66.61 ms | 10.42 ms |
+        - 次
+        """
+        loadMarkdown(markdown)
+        let tableID = session.document.nodes[0].children[0].id
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "表: 項目 / Basic / Tab5", "次"])
+        XCTAssertGreaterThan(editor.rowHeightForTesting(tableID), 50, "table row should be sized by its rows")
+
+        press("j") // move to the table row
+        XCTAssertEqual(editor.currentID, tableID)
+        press("j")
+        XCTAssertEqual(currentText, "次")
+        press("k")
+        XCTAssertEqual(editor.currentID, tableID)
+
+        // Table nodes are read-only: i just shows a message and stays in NORMAL.
+        press("i")
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertTrue(delegate.lastMessage.contains("編集できません"), delegate.lastMessage)
+
+        // yy copies the table as Markdown.
+        press("y"); press("y")
+        let yanked = NSPasteboard.general.string(forType: .string) ?? ""
+        XCTAssertTrue(yanked.contains("| 項目 | Basic | Tab5 |"), yanked)
+        XCTAssertTrue(yanked.contains("| 遅延 | 66.61 ms | 10.42 ms |"), yanked)
+
+        // dd deletes the table and moves to the next node; undo restores it.
+        press("d"); press("d")
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "次"])
+        XCTAssertEqual(currentText, "次")
+        press("u")
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "表: 項目 / Basic / Tab5", "次"])
+    }
+
     // MARK: - Japanese IME composition (marked text)
 
     func testIMEMarkedTextEnterAndTabAreNotTreatedAsOutlineCommands() {

@@ -79,6 +79,11 @@ final class WindowTests: XCTestCase {
                     func greet() -> String { return message }
                 }
                 ```
+              - 表も表示できます
+                | 項目 | Basic | Tab5 |
+                | --- | ---: | ---: |
+                | 20/s 遅延 avg | 66.61 ms | 10.42 ms |
+                | 50/s 受信 | 35/100 | 100/100 |
             - 二番目のトップレベル
               - 子ノード
             -

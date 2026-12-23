@@ -77,6 +77,15 @@ public enum Theme {
         light: NSColor(calibratedWhite: 0.92, alpha: 1),
         dark: NSColor(calibratedWhite: 0.22, alpha: 1)
     )
+    // Tables (follow the main theme, unlike code blocks).
+    public static let tableFont = NSFont.systemFont(ofSize: 12.5)
+    public static let tableHeaderFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    public static let tableTextColor = NSColor.labelColor
+    public static let tableBorder = NSColor.separatorColor
+    public static let tableHeaderBackground = dynamic(
+        light: NSColor(calibratedWhite: 0.935, alpha: 1),
+        dark: NSColor(calibratedWhite: 0.205, alpha: 1)
+    )
     public static let statusBackground = dynamic(
         light: NSColor(calibratedWhite: 0.96, alpha: 1),
         dark: NSColor(calibratedWhite: 0.13, alpha: 1)
