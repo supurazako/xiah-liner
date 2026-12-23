@@ -65,6 +65,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         windowController?.toggleSidebarFromMenu()
     }
 
+    @objc private func increaseFontSize(_ sender: Any?) {
+        windowController?.increaseFontSizeFromMenu()
+    }
+
+    @objc private func decreaseFontSize(_ sender: Any?) {
+        windowController?.decreaseFontSizeFromMenu()
+    }
+
+    @objc private func resetFontSize(_ sender: Any?) {
+        windowController?.resetFontSizeFromMenu()
+    }
+
     // MARK: - Tabs
 
     @objc private func newTab(_ sender: Any?) {
@@ -163,6 +175,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let sidebarItem = viewMenu.addItem(withTitle: "サイドバーの表示を切り替え", action: #selector(toggleSidebar(_:)), keyEquivalent: "B")
         sidebarItem.keyEquivalentModifierMask = [.command, .shift]
         sidebarItem.target = self
+        viewMenu.addItem(.separator())
+        let biggerFontItem = viewMenu.addItem(withTitle: "文字を大きく", action: #selector(increaseFontSize(_:)), keyEquivalent: "=")
+        biggerFontItem.keyEquivalentModifierMask = [.command]
+        biggerFontItem.target = self
+        let smallerFontItem = viewMenu.addItem(withTitle: "文字を小さく", action: #selector(decreaseFontSize(_:)), keyEquivalent: "-")
+        smallerFontItem.keyEquivalentModifierMask = [.command]
+        smallerFontItem.target = self
+        let resetFontItem = viewMenu.addItem(withTitle: "標準の文字サイズ", action: #selector(resetFontSize(_:)), keyEquivalent: "0")
+        resetFontItem.keyEquivalentModifierMask = [.command]
+        resetFontItem.target = self
         viewMenu.addItem(.separator())
         let helpItem = viewMenu.addItem(withTitle: "キー一覧（ヘルプ）", action: #selector(showHelp(_:)), keyEquivalent: "H")
         helpItem.keyEquivalentModifierMask = [.command, .shift]

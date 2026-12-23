@@ -178,6 +178,13 @@ XiahLinerApp (実行ファイル: main.swift)
 - 表示: `TableRowView`（`NodeRowView.swift`）。`InlineRenderer` でセル内のインライン装飾（太字・インラインコードなど）を描画し、ヘッダー行は `Theme.tableHeaderBackground` + 太字、本体行は `Theme.tableTextColor`、罫線は `Theme.tableBorder`。列幅は1行計測の自然幅を基本に、利用可能幅を超える場合は最小 44pt を保ちつつ比例縮小し、セル内は折り返して行高を計算する。列の寄せ指定は段落スタイルに反映。読み取り専用で、行の選択・`dd` / `yy` / 検索・ズームの対象になる（`i` などで編集しようとするとメッセージ）。
 - テスト用に、環境変数 `XIAH_VALIDATE_MARKDOWN=<path>` を付けて `WorkspaceTests/testValidateExternalMarkdownWhenRequested` を実行すると、実在のワークスペース文書が正規形の Markdown と一致すること・`/moqumoqu/クリスマス` が解決できることを検証できる。
 
+### 3.11 文字サイズの変更
+
+- `Theme.bodyFontSize`（標準 15pt、11〜40pt）が唯一の基準値で、`bodyFont` / `bodyBoldFont` はそのまま、`codeFont` は `bodyFontSize * 13 / 15`（整数丸め）、`tableFont` / `tableHeaderFont` は `bodyFontSize * 12.5 / 15` で連動する。`bodyLineHeight` は本文フォントの ascender - descender + leading を切り上げて 4pt を足した値（標準 15pt で 22pt）で、空ノードの高さ・ブロックカーソル・折りたたみ／チェックボックスの縦位置もこれに追従する。コードブロックの最小高も `codeFont` の行高から計算する。
+- `Theme.increaseBodyFontSize()` / `decreaseBodyFontSize()` は `fontSizeSteps`（11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 26, 28, 30, 32, 36, 40）を 1 段ずつ移動し、`resetBodyFontSize()` で 15pt に戻す。メニューの **表示 → 文字を大きく / 文字を小さく / 標準の文字サイズ**（`Cmd+=` / `Cmd+-` / `Cmd+0`）から呼ばれる。
+- `MainWindowController.applyFontSizeChange()` は全タブ・全ペインの `OutlineEditorView.fontSizeDidChange()` を呼び、行を作り直して再レイアウトする。`fontSizeDidChange()` は INSERT 中なら一度 NORMAL に戻し、カレントノード・ズーム・カーソル位置は保ったまま、フォーカスがあったエディタだけフォーカスを戻す。ドキュメント（Markdown）は一切変更しない。
+- 文字サイズは `WorkspaceState.bodyFontSize`（optional、旧状態ファイルでは nil = 標準 15pt）としてワークスペースごとに保存し、`MainWindowController.init` で行を作る前に復元する。
+
 ## 4. UI シェル（`XiahLinerUI`）
 
 - `MainWindowController` がルートビューを持ち、**ステータスバーを下、その上をサイドバー（既定 220pt）+ 1pt の仕切り + 右領域** に手動フレームレイアウトで置く。右領域は `RightAreaView` で、上にタブバー（30pt）、下にペインコンテナを持つ。
@@ -203,21 +210,22 @@ XiahLinerApp (実行ファイル: main.swift)
 
 ### 4.2 ワークスペース状態の保存と復元（最後に開いたタブ構成）
 
-- **保存先**: `WorkspaceStateStore`（`XiahLinerCore/WorkspaceState.swift`）が、ワークスペースのルートパスの SHA-256 をファイル名にして `~/Library/Application Support/com.supurazako.xiahliner/workspaces/<hash>.json` へ保存する。Markdown ファイルやワークスペース内には何も書かない。JSON は `WorkspaceState`（`version` / `tabs` / `activeTabIndex` / `sidebarWidth` / `sidebarCollapsed` / `windowFrame`）で、各タブは `SavedTabState`（`panes` と `activePaneIndex`）、各ペインは `SavedPaneState`（`document` 相対パス、`zoomPath` タイトル列と `zoomIndices`、`currentPath` タイトル列と `currentIndices`）を持つ。ノードは Markdown に ID を書かないため、インデックスパスを優先し、壊れていればタイトル列から `PathResolver.findNode` で解決する。
+- **保存先**: `WorkspaceStateStore`（`XiahLinerCore/WorkspaceState.swift`）が、ワークスペースのルートパスの SHA-256 をファイル名にして `~/Library/Application Support/com.supurazako.xiahliner/workspaces/<hash>.json` へ保存する。Markdown ファイルやワークスペース内には何も書かない。JSON は `WorkspaceState`（`version` / `tabs` / `activeTabIndex` / `sidebarWidth` / `sidebarCollapsed` / `windowFrame` / `bodyFontSize`）で、各タブは `SavedTabState`（`panes` と `activePaneIndex`）、各ペインは `SavedPaneState`（`document` 相対パス、`zoomPath` タイトル列と `zoomIndices`、`currentPath` タイトル列と `currentIndices`）を持つ。ノードは Markdown に ID を書かないため、インデックスパスを優先し、壊れていればタイトル列から `PathResolver.findNode` で解決する。
 - **保存タイミング**: `refreshTabBar()`（タブ・ペイン・ズーム・ドキュメント・フォーカス変化）で 0.5 秒デバウンスの `scheduleStateSave()`。`saveAll()`（ウインドウを閉じる・`Cmd+Q`・ワークスペース切り替えの直前）では `saveStateNow()` を即時実行し、未保存の変更も取りこぼさない。
-- **復元**: `MainWindowController.init` で状態を読み込み、(1) 保存された `windowFrame` が現在のどのスクリーンの `visibleFrame` とも十分重なる場合だけウインドウ位置・サイズを復元（外れていればマウスのあるスクリーンに中央寄せ）、(2) `sidebarWidth` / `sidebarCollapsed` を最初のレイアウト前に反映、(3) `restoreState(_:)` が各タブ・各ペインを `makeEditorPane` で作り、`OutlineEditorView.restorePosition(zoomNodeID:currentNodeID:)` でズームとカレントノード（折りたたまれた祖先は展開、カレントがズーム範囲外ならズーム解除）を戻す。存在しないドキュメントはスキップし、1 つも復元できなければ通常どおり `openInitialDocument()`。復元後は `activeTabIndex` とタブごとの `activePaneIndex` を反映してフォーカスを移す。
+- **復元**: `MainWindowController.init` で状態を読み込み、(1) 保存された `windowFrame` が現在のどのスクリーンの `visibleFrame` とも十分重なる場合だけウインドウ位置・サイズを復元（外れていればマウスのあるスクリーンに中央寄せ）、(2) `sidebarWidth` / `sidebarCollapsed` と `bodyFontSize` を最初のレイアウト前に反映、(3) `restoreState(_:)` が各タブ・各ペインを `makeEditorPane` で作り、`OutlineEditorView.restorePosition(zoomNodeID:currentNodeID:)` でズームとカレントノード（折りたたまれた祖先は展開、カレントがズーム範囲外ならズーム解除）を戻す。存在しないドキュメントはスキップし、1 つも復元できなければ通常どおり `openInitialDocument()`。復元後は `activeTabIndex` とタブごとの `activePaneIndex` を反映してフォーカスを移す。
 - ヘルプペインは保存・復元の対象外（次回起動時は閉じた状態）。復元中はまだ `tabs` に入っていないエディタからデリゲート通知が来るため、`pane(for:)` と `isActive(_:)` は `tabs` が空なら何もしない。
 - 状態ファイルはテスト用に `WorkspaceStateStore(directory:)` で保存先を差し替えられる。UI テストの `tearDown` では既定ストアのファイルも削除する。
 
 ## 5. テスト
 
 - `XiahLinerCoreTests`（32 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、表（パイプテーブル）のパース・寄せ指定・エスケープ・不正時のフォールバック、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット、ワークスペース状態の保存・読み込み・破損耐性、外部文書の正規形検証（環境変数指定時）。
-- `XiahLinerEditorTests`（78 件）:
-  - `EditorKeyTests`（59 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。日本語 IME 変換中（marked text）の Enter / Tab がノード追加・字下げにならないこと、表ノードの描画高・選択・コピー・削除・Undo も検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
+- `XiahLinerEditorTests`（80 件）:
+  - `EditorKeyTests`（60 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。日本語 IME 変換中（marked text）の Enter / Tab がノード追加・字下げにならないこと、表ノードの描画高・選択・コピー・削除・Undo、文字サイズ変更時の行高再計算とドキュメント不変も検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
+  - `ThemeTests`（1 件）: 文字サイズの段階移動・クランプ・リセットと、本文／コード／表フォント・行高の連動。
   - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
   - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。
   - `SyntaxHighlighterTests`（4 件）: Rust / C++ が Tree-sitter でキーワード・文字列・コメント・数値・型・関数・属性・プリプロセッサ・ライフタイム・メソッド呼び出しまで正しい色になること、Rust の文字リテラルとライフタイムの区別、その他の言語が正規表現ハイライタにフォールバックすること。
-- `XiahLinerUITests`（17 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、タブ構成・分割ペイン・ズーム位置・カレントノード・サイドバー幅／折りたたみの再起動復元、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）、INSERT 中のタブ切り替え・新規タブ・現在タブ選択・ヘルプ開閉でフォーカスとモードが壊れないこと（入力・Esc が効き続けること）を検証。
+- `XiahLinerUITests`（18 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、タブ構成・分割ペイン・ズーム位置・カレントノード・サイドバー幅／折りたたみ・文字サイズの再起動復元、メニューからの文字サイズ変更とフォーカス維持、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）、INSERT 中のタブ切り替え・新規タブ・現在タブ選択・ヘルプ開閉でフォーカスとモードが壊れないこと（入力・Esc が効き続けること）を検証。
 - `XIAH_SNAPSHOT_PATH` を設定すると `testSnapshotWhenRequested` が `cacheDisplay` でウィンドウの PNG を書き出す（README の画像はこれで生成）。
 
 ## 6. 判断の記録

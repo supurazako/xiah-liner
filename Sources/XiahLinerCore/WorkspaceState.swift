@@ -50,6 +50,8 @@ public struct WorkspaceState: Codable, Equatable, Sendable {
     public var sidebarCollapsed: Bool?
     /// `[x, y, width, height]` of the window frame.
     public var windowFrame: [Double]?
+    /// Outline body font size in points. Nil in older state files means the default (15pt).
+    public var bodyFontSize: Double?
 
     public init(
         version: Int = 1,
@@ -57,7 +59,8 @@ public struct WorkspaceState: Codable, Equatable, Sendable {
         activeTabIndex: Int = 0,
         sidebarWidth: Double? = nil,
         sidebarCollapsed: Bool? = nil,
-        windowFrame: [Double]? = nil
+        windowFrame: [Double]? = nil,
+        bodyFontSize: Double? = nil
     ) {
         self.version = version
         self.tabs = tabs
@@ -65,6 +68,7 @@ public struct WorkspaceState: Codable, Equatable, Sendable {
         self.sidebarWidth = sidebarWidth
         self.sidebarCollapsed = sidebarCollapsed
         self.windowFrame = windowFrame
+        self.bodyFontSize = bodyFontSize
     }
 }
 

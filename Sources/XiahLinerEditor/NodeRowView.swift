@@ -65,6 +65,12 @@ class RowView: NSView {
     var caretRawOffset: Int? { nil }
 }
 
+/// One-line height of the current code font (used for empty code blocks and cursor heights).
+func codeLineHeight() -> CGFloat {
+    let font = Theme.codeFont
+    return ceil(font.ascender - font.descender + font.leading)
+}
+
 /// Measures an `NSTextView` for a fixed width and returns the required height.
 func sizeTextViewToFit(_ textView: NSTextView, width: CGFloat) -> CGFloat {
     guard let layoutManager = textView.layoutManager, let container = textView.textContainer else { return 20 }
@@ -237,7 +243,7 @@ final class BulletRowView: RowView {
     private var cursorRect = NSRect.zero
 
     private let topPadding: CGFloat = 4
-    private let lineHeight: CGFloat = 22
+    private var lineHeight: CGFloat { Theme.bodyLineHeight }
 
     /// Caret position (UTF-16 offset in the raw Markdown) while editing in INSERT mode.
     override var caretRawOffset: Int? {
@@ -298,7 +304,7 @@ final class BulletRowView: RowView {
         }
         let length = (textView.string as NSString).length
         if length == 0 {
-            cursorRect = NSRect(x: textView.frame.minX - 1, y: topPadding, width: 8, height: 19)
+            cursorRect = NSRect(x: textView.frame.minX - 1, y: topPadding, width: 8, height: max(lineHeight - 3, 16))
             return
         }
         guard let layoutManager = textView.layoutManager, let container = textView.textContainer else {
@@ -318,7 +324,7 @@ final class BulletRowView: RowView {
             x: textView.frame.minX + rect.minX - 1,
             y: textView.frame.minY + rect.minY,
             width: max(rect.width + 1, 8),
-            height: max(rect.height, 18)
+            height: max(rect.height, lineHeight - 4)
         )
     }
 
@@ -438,8 +444,9 @@ final class BulletRowView: RowView {
 
         let hasChildren = !node.children.isEmpty
         // The fold triangle / dot / checkbox all share the same marker column (centered at indentX + 17.5).
-        foldHitRect = hasChildren ? NSRect(x: indentX + 5, y: 1, width: 25, height: 24) : .zero
-        checkboxHitRect = node.checkbox != nil ? NSRect(x: indentX + 5, y: 3, width: 24, height: 24) : .zero
+        let hitHeight = max(24, lineHeight)
+        foldHitRect = hasChildren ? NSRect(x: indentX + 5, y: 1, width: 25, height: hitHeight) : .zero
+        checkboxHitRect = node.checkbox != nil ? NSRect(x: indentX + 5, y: 1, width: 24, height: hitHeight) : .zero
 
         updateCursorRect()
         return cursorY + topPadding
@@ -463,10 +470,10 @@ final class BulletRowView: RowView {
         }
 
         let hasChildren = !node.children.isEmpty
-        let markerCenter = NSPoint(x: indentX + 17.5, y: topPadding + 10.5)
+        let markerCenter = NSPoint(x: indentX + 17.5, y: topPadding + lineHeight / 2 - 0.5)
 
         if let checked = node.checkbox {
-            let box = NSRect(x: indentX + 11, y: topPadding + 4, width: 13, height: 13)
+            let box = NSRect(x: indentX + 11, y: topPadding + (lineHeight - 13) / 2, width: 13, height: 13)
             let path = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
             if checked {
                 Theme.accent.setFill()
@@ -988,11 +995,12 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         let codeTop = headerTop + headerHeight + 5
         let codeWidth = boxWidth - innerPadding * 2
 
+        let minimumCodeHeight = max(18, codeLineHeight() + 2)
         var codeHeight = sizeTextViewToFit(codeTextView, width: codeWidth)
         if content.isEmpty {
-            codeHeight = 18
+            codeHeight = minimumCodeHeight
         }
-        codeHeight = max(codeHeight, 18)
+        codeHeight = max(codeHeight, minimumCodeHeight)
         codeTextView.frame = NSRect(x: contentX + innerPadding, y: codeTop, width: codeWidth, height: codeHeight)
 
         headerBaselineY = headerTop
@@ -1355,7 +1363,7 @@ final class RawRowView: RowView {
     override func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
         let contentX = 16 + CGFloat(depth) * 22 + 4
         let contentWidth = max(100, width - contentX - 16)
-        let height = max(sizeTextViewToFit(textView, width: contentWidth), 18)
+        let height = max(sizeTextViewToFit(textView, width: contentWidth), max(18, codeLineHeight() + 2))
         textView.frame = NSRect(x: contentX, y: 4, width: contentWidth, height: height)
         return height + 8
     }

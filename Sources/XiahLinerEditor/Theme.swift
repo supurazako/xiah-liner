@@ -2,12 +2,49 @@ import AppKit
 
 /// Central place for fonts and colors so the whole app follows light/dark mode.
 public enum Theme {
-    public static let bodyFontSize: CGFloat = 15
-    public static let bodyFont = NSFont.systemFont(ofSize: bodyFontSize)
-    public static let bodyBoldFont = NSFont.boldSystemFont(ofSize: bodyFontSize)
-    public static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    public static let defaultBodyFontSize: CGFloat = 15
+    public static let bodyFontSizeRange: ClosedRange<CGFloat> = 11...40
+    /// Preset sizes used by Cmd+= / Cmd+-. Default is 15pt.
+    public static let fontSizeSteps: [CGFloat] = [11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 26, 28, 30, 32, 36, 40]
+
+    /// Current outline body font size. Changing this only affects rendering; Markdown is never modified.
+    public private(set) static var bodyFontSize: CGFloat = defaultBodyFontSize
+
+    public static var bodyFont: NSFont { NSFont.systemFont(ofSize: bodyFontSize) }
+    public static var bodyBoldFont: NSFont { NSFont.boldSystemFont(ofSize: bodyFontSize) }
+    public static var codeFontSize: CGFloat { max(9, (bodyFontSize * 13 / 15).rounded()) }
+    public static var codeFont: NSFont { NSFont.monospacedSystemFont(ofSize: codeFontSize, weight: .regular) }
     public static let smallFont = NSFont.systemFont(ofSize: 11)
     public static let smallBoldFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
+
+    /// Minimum height of a one-line bullet row, scaled with the body font.
+    public static var bodyLineHeight: CGFloat {
+        let font = bodyFont
+        return ceil(font.ascender - font.descender + font.leading) + 4
+    }
+
+    @discardableResult
+    public static func setBodyFontSize(_ size: CGFloat) -> CGFloat {
+        bodyFontSize = min(max(size, bodyFontSizeRange.lowerBound), bodyFontSizeRange.upperBound)
+        return bodyFontSize
+    }
+
+    @discardableResult
+    public static func increaseBodyFontSize() -> CGFloat {
+        let next = fontSizeSteps.first(where: { $0 > bodyFontSize + 0.01 }) ?? bodyFontSizeRange.upperBound
+        return setBodyFontSize(next)
+    }
+
+    @discardableResult
+    public static func decreaseBodyFontSize() -> CGFloat {
+        let previous = fontSizeSteps.last(where: { $0 < bodyFontSize - 0.01 }) ?? bodyFontSizeRange.lowerBound
+        return setBodyFontSize(previous)
+    }
+
+    @discardableResult
+    public static func resetBodyFontSize() -> CGFloat {
+        setBodyFontSize(defaultBodyFontSize)
+    }
 
     public static let textColor = NSColor.labelColor
     public static let secondaryTextColor = NSColor.secondaryLabelColor
@@ -82,8 +119,9 @@ public enum Theme {
         dark: NSColor(calibratedWhite: 0.22, alpha: 1)
     )
     // Tables (follow the main theme, unlike code blocks).
-    public static let tableFont = NSFont.systemFont(ofSize: 12.5)
-    public static let tableHeaderFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    public static var tableFontSize: CGFloat { max(9, bodyFontSize * 12.5 / 15) }
+    public static var tableFont: NSFont { NSFont.systemFont(ofSize: tableFontSize) }
+    public static var tableHeaderFont: NSFont { NSFont.systemFont(ofSize: tableFontSize, weight: .semibold) }
     public static let tableTextColor = NSColor.labelColor
     public static let tableBorder = NSColor.separatorColor
     public static let tableHeaderBackground = dynamic(

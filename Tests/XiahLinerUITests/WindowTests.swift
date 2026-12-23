@@ -28,6 +28,7 @@ final class WindowTests: XCTestCase {
 
     override func tearDown() async throws {
         await MainActor.run {
+            Theme.resetBodyFontSize()
             self.controller?.saveAll()
             self.window?.orderOut(nil)
             self.controller = nil
@@ -846,6 +847,40 @@ final class WindowTests: XCTestCase {
         wc1.window?.orderOut(nil)
         wc2.window?.orderOut(nil)
         try? FileManager.default.removeItem(at: base)
+    }
+
+    func testFontSizeChangesFromMenuAndRestoresOnRelaunch() {
+        let editor = controller.activeEditorForTesting!
+        let nodeID = editor.session.document.nodes[0].id
+        let beforeHeight = editor.rowHeightForTesting(nodeID)
+        XCTAssertEqual(Theme.bodyFontSize, 15)
+
+        controller.increaseFontSizeFromMenu()
+        pump(0.05)
+        XCTAssertEqual(Theme.bodyFontSize, 16)
+        XCTAssertGreaterThan(editor.rowHeightForTesting(nodeID), beforeHeight)
+        XCTAssertEqual(controller.statusBarForTesting.messageTextForTesting, "文字サイズ: 16pt")
+        XCTAssertTrue(window.firstResponder === editor, "font size change should keep focus on the active editor")
+
+        controller.increaseFontSizeFromMenu()
+        XCTAssertEqual(Theme.bodyFontSize, 18)
+        controller.saveStateNow()
+
+        let restored = MainWindowController(workspace: workspace)
+        let restoredWindow = restored.window!
+        restoredWindow.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        restoredWindow.orderFront(nil)
+        pump(0.1)
+        XCTAssertEqual(Theme.bodyFontSize, 18, "font size should be restored from workspace state")
+        let restoredEditor = restored.activeEditorForTesting!
+        let restoredNodeID = restoredEditor.session.document.nodes[0].id
+        XCTAssertGreaterThan(restoredEditor.rowHeightForTesting(restoredNodeID), beforeHeight)
+        restoredWindow.orderOut(nil)
+
+        controller.resetFontSizeFromMenu()
+        pump(0.05)
+        XCTAssertEqual(Theme.bodyFontSize, 15)
+        XCTAssertEqual(editor.rowHeightForTesting(nodeID), beforeHeight, accuracy: 0.5)
     }
 
     func testSidebarOpensDocumentInActivePane() {

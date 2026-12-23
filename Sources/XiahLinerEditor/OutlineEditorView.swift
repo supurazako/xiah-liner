@@ -310,6 +310,21 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         }
     }
 
+    /// Re-renders every row after the global font size changed.
+    /// Only view attributes and layout are rebuilt; the document and cursor position are preserved.
+    public func fontSizeDidChange() {
+        if mode == .insert {
+            exitInsertToNormal() // rebuilds rows with the new font and refocuses the editor
+            scrollCurrentToVisible()
+            return
+        }
+        let responder = window?.firstResponder
+        let hadFocus = responder === self || responder is RowTextView || responder is CodeTextView
+        reloadRows()
+        scrollCurrentToVisible()
+        if hadFocus { focus() }
+    }
+
     /// Layout height of the visible row for `nodeID` (used by layout tests).
     public func rowHeightForTesting(_ nodeID: UUID) -> CGFloat {
         rowFor(nodeID)?.frame.height ?? 0

@@ -79,6 +79,7 @@ final class EditorKeyTests: XCTestCase {
 
     override func tearDown() async throws {
         await MainActor.run {
+            Theme.resetBodyFontSize()
             if let saved = self.savedClipboard {
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
@@ -99,6 +100,7 @@ final class EditorKeyTests: XCTestCase {
 
     private func setUpOnMain() {
         _ = NSApplication.shared
+        Theme.resetBodyFontSize()
         savedClipboard = NSPasteboard.general.string(forType: .string)
         root = FileManager.default.temporaryDirectory.appendingPathComponent("xiahliner-editor-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1750,6 +1752,46 @@ final class EditorKeyTests: XCTestCase {
         let imageRowHeight = editor.rowHeightForTesting(imageID)
         XCTAssertGreaterThan(imageRowHeight, 50, "the image row should be sized by the image")
         XCTAssertLessThan(imageRowHeight, 100, "no extra empty text line above an image-only node")
+    }
+
+    func testFontSizeChangeRelayoutsRowsWithoutChangingDocument() {
+        loadMarkdown("""
+        - 大きい文字
+          ```rust
+          fn main() {
+              println!("hi");
+          }
+          ```
+          | A | B |
+          | --- | --- |
+          | 1 | 2 |
+        - 次
+        """)
+        let docBefore = MarkdownDocument.serialize(session.document)
+        let bulletID = session.document.nodes[0].id
+        let codeID = session.document.nodes[0].children[0].id
+        let tableID = session.document.nodes[0].children[1].id
+        let bulletHeight = editor.rowHeightForTesting(bulletID)
+        let codeHeight = editor.rowHeightForTesting(codeID)
+        let tableHeight = editor.rowHeightForTesting(tableID)
+        defer {
+            Theme.resetBodyFontSize()
+            editor.fontSizeDidChange()
+        }
+
+        Theme.setBodyFontSize(30)
+        editor.fontSizeDidChange()
+
+        XCTAssertEqual(editor.currentID, bulletID)
+        XCTAssertEqual(MarkdownDocument.serialize(session.document), docBefore, "changing the font size must not touch the document")
+        XCTAssertEqual(editor.rowHeightForTesting(bulletID), 8 + Theme.bodyLineHeight, accuracy: 0.5)
+        XCTAssertGreaterThan(editor.rowHeightForTesting(bulletID), bulletHeight + 10)
+        XCTAssertGreaterThan(editor.rowHeightForTesting(codeID), codeHeight + 10)
+        XCTAssertGreaterThan(editor.rowHeightForTesting(tableID), tableHeight + 10)
+        let codeRow = editor.codeRowForTesting(codeID)
+        let font = codeRow?.codeTextViewForTesting.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(font?.pointSize ?? 0, Theme.codeFont.pointSize, accuracy: 0.01)
+        XCTAssertGreaterThan(font?.pointSize ?? 0, 20)
     }
 
     func testLongTextRowHeightIsMeasured() {

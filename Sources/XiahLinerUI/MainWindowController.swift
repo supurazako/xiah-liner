@@ -99,6 +99,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
         if let savedCollapsed = savedState?.sidebarCollapsed {
             isSidebarCollapsed = savedCollapsed
         }
+        // Restore the outline font size before rows are built.
+        Theme.setBodyFontSize(CGFloat(savedState?.bodyFontSize ?? Double(Theme.defaultBodyFontSize)))
 
         super.init(window: window)
         window.delegate = self
@@ -306,6 +308,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
         let remaining = splitView.subviews.count - 1 - dividerIndex
         return splitView.bounds.width - 260 * CGFloat(max(remaining, 0))
+    }
+
+    // MARK: - Font size
+
+    func increaseFontSizeFromMenu() {
+        Theme.increaseBodyFontSize()
+        applyFontSizeChange()
+    }
+
+    func decreaseFontSizeFromMenu() {
+        Theme.decreaseBodyFontSize()
+        applyFontSizeChange()
+    }
+
+    func resetFontSizeFromMenu() {
+        Theme.resetBodyFontSize()
+        applyFontSizeChange()
+    }
+
+    private func applyFontSizeChange() {
+        for tab in tabs {
+            for pane in tab.panes {
+                pane.editor?.fontSizeDidChange()
+            }
+        }
+        statusBar.showMessage("文字サイズ: \(Int(Theme.bodyFontSize.rounded()))pt")
+        scheduleStateSave()
     }
 
     // MARK: - Sidebar
@@ -534,7 +563,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, OutlineE
             activeTabIndex: savedActiveIndex,
             sidebarWidth: Double(sidebarWidth),
             sidebarCollapsed: isSidebarCollapsed,
-            windowFrame: frameValues
+            windowFrame: frameValues,
+            bodyFontSize: Double(Theme.bodyFontSize)
         )
         stateStore.save(state, for: workspace)
     }
