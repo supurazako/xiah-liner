@@ -73,6 +73,7 @@ public enum Keymap {
         h("Shift+Tab", "字上げ（親の兄弟にする）", "INSERT でも有効", category: "編集"),
         h("J", "ノードを下に移動", "部分木ごと。Alt+Shift+↓ も同じ", category: "編集"),
         h("K", "ノードを上に移動", "部分木ごと。Alt+Shift+↑ も同じ", category: "編集"),
+        h("x", "カーソル位置の文字を削除", "NORMAL モード。コードブロック内でも可（Undo 可）", category: "編集"),
         h("dd", "ノードを削除（切り取り）", "部分木ごと。クリップボードにも入る", category: "編集", sequence: ["d", "d"]),
         h("dj", "現在と次の兄弟を削除", "", category: "編集", sequence: ["d", "j"]),
         h("dk", "現在と前の兄弟を削除", "", category: "編集", sequence: ["d", "k"]),

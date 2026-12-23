@@ -1754,6 +1754,64 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertLessThan(imageRowHeight, 100, "no extra empty text line above an image-only node")
     }
 
+    func testXDeletesCharacterUnderCursorInNormalMode() {
+        loadMarkdown("- abc\n- 二行目\n")
+        XCTAssertEqual(editor.cursorColumnForTesting, 0)
+        press("x")
+        XCTAssertEqual(currentText, "bc")
+        XCTAssertEqual(editor.cursorColumnForTesting, 0)
+        press("l")
+        press("x")
+        XCTAssertEqual(currentText, "b")
+        XCTAssertEqual(editor.cursorColumnForTesting, 0)
+        press("x")
+        XCTAssertEqual(currentText, "")
+        XCTAssertEqual(editor.mode, .normal)
+        // Deleting on an empty node is a no-op and never crashes.
+        press("x")
+        XCTAssertEqual(editor.mode, .normal)
+        press("u")
+        XCTAssertEqual(currentText, "b")
+        press("u")
+        XCTAssertEqual(currentText, "bc")
+    }
+
+    func testXDeletesRawMarkdownCharInsideInlineFormattingAndEmoji() {
+        loadMarkdown("- **abc**\n- a😀b\n")
+        press("l") // rendered "abc": cursor on 'b'
+        XCTAssertEqual(editor.cursorColumnForTesting, 1)
+        press("x")
+        XCTAssertEqual(currentText, "**ac**")
+        XCTAssertEqual(editor.cursorColumnForTesting, 1)
+
+        press("j") // move to "a😀b"
+        press("0")
+        press("l") // cursor on the emoji (surrogate pair)
+        press("x")
+        XCTAssertEqual(currentText, "ab")
+        XCTAssertEqual(editor.cursorColumnForTesting, 1)
+    }
+
+    func testXDeletesCharacterInsideCodeBlockAndUndoRestoresIt() {
+        loadMarkdown("""
+        - code
+          ```rust
+          let x = 1;
+          ```
+        - next
+        """)
+        press("j")
+        let codeID = editor.currentID!
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 0)
+        press("l")
+        press("x")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "lt x = 1;")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 1)
+        XCTAssertEqual(editor.mode, .normal)
+        press("u")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let x = 1;")
+    }
+
     func testFontSizeChangeRelayoutsRowsWithoutChangingDocument() {
         loadMarkdown("""
         - 大きい文字

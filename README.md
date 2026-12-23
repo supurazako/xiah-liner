@@ -121,7 +121,8 @@ swift test
 | 字下げ / 字上げ | `Tab` / `Shift+Tab`（INSERT でも可） |
 | ノードを上下に移動 | `J` / `K`（`Alt+Shift+↓↑` も可） |
 | 折りたたみ | `za` `zo` `zc` `zM` `zR` `zm` `zr` |
-| 削除（切り取り） | `dd` `dj` `dk`（Visual では `d`） |
+| カーソル位置の文字を削除 | `x`（NORMAL モード。コードブロック内でも可、Undo 可） |
+| ノード削除（切り取り） | `dd` `dj` `dk`（Visual では `d`） |
 | コピー（Markdown） | `yy` `yj` `yk`（Visual では `y`） |
 | 貼り付け（下 / 上） | `p` / `P` |
 | チェックボックス切替 | `Cmd+Enter` |

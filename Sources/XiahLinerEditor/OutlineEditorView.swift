@@ -694,6 +694,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             paste(below: false)
         case "u":
             undoInternal()
+        case "x":
+            deleteCharacterAtCursor()
         case "v":
             beginVisual()
         case "-":
@@ -1118,6 +1120,86 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             while index < length, isWhitespaceUnit(ns.character(at: index)) { index += 1 }
             setCursorColumn(min(index, length - 1))
         }
+    }
+
+    /// `x`: delete the character under the NORMAL-mode cursor without entering INSERT.
+    /// Works for bullet nodes (raw Markdown character mapping) and plain code blocks.
+    private func deleteCharacterAtCursor() {
+        guard mode == .normal, let id = currentID, let node = session.document.node(id: id) else { return }
+
+        if case .codeBlock(let block) = node.kind {
+            guard block.filePath == nil else {
+                showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
+                return
+            }
+            let ns = block.content as NSString
+            let length = ns.length
+            guard length > 0 else {
+                showMessage("削除する文字がありません")
+                return
+            }
+            var index = min(max(codeCursorColumn, 0), length - 1)
+            let unit = ns.character(at: index)
+            // If the cursor sits on the low half of a surrogate pair, delete the whole character.
+            if unit >= 0xDC00, unit <= 0xDFFF, index > 0 {
+                let previous = ns.character(at: index - 1)
+                if previous >= 0xD800, previous <= 0xDBFF { index -= 1 }
+            }
+            let startUnit = ns.character(at: index)
+            var count = 1
+            if startUnit >= 0xD800, startUnit <= 0xDBFF, index + 1 < length {
+                let low = ns.character(at: index + 1)
+                if low >= 0xDC00, low <= 0xDFFF { count = 2 }
+            }
+            let newContent = ns.replacingCharacters(in: NSRange(location: index, length: count), with: "")
+            pushUndoSnapshot()
+            var document = session.document
+            document.update(id: id) { node in
+                guard case .codeBlock(var block) = node.kind else { return }
+                block.content = newContent
+                node.kind = .codeBlock(block)
+                node.text = newContent
+            }
+            session.setDocument(document)
+            codePreferredColumn = index
+            reloadRows()
+            scrollCurrentToVisible()
+            focus()
+            return
+        }
+
+        guard node.isBullet else {
+            showMessage("このノードは編集できません")
+            return
+        }
+        let mapping = InlineRenderer.renderMapping(node.text)
+        guard mapping.renderedLength > 0, cursorColumn >= 0, cursorColumn < mapping.renderedLength else {
+            showMessage("削除する文字がありません")
+            return
+        }
+        var rawStart = mapping.rawStart(forRenderedOffset: cursorColumn)
+        let rawEnd = mapping.rawEnd(forRenderedOffset: cursorColumn)
+        guard rawEnd > rawStart else { return }
+        let ns = node.text as NSString
+        // If the cursor sits on the low half of a surrogate pair, delete the whole character.
+        if rawEnd == rawStart + 1, rawStart > 0, rawStart < ns.length {
+            let unit = ns.character(at: rawStart)
+            let previous = ns.character(at: rawStart - 1)
+            if unit >= 0xDC00, unit <= 0xDFFF, previous >= 0xD800, previous <= 0xDBFF {
+                rawStart -= 1
+            }
+        }
+        let range = NSRange(location: rawStart, length: rawEnd - rawStart)
+        guard NSMaxRange(range) <= ns.length else { return }
+        let newText = ns.replacingCharacters(in: range, with: "")
+        pushUndoSnapshot()
+        var document = session.document
+        document.update(id: id) { $0.text = newText }
+        session.setDocument(document)
+        preferredColumn = cursorColumn
+        reloadRows()
+        scrollCurrentToVisible()
+        focus()
     }
 
     /// Raw Markdown caret offset for starting INSERT mode at the cursor.
