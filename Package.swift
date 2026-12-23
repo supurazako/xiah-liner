@@ -11,6 +11,11 @@ let package = Package(
         .library(name: "XiahLinerEditor", targets: ["XiahLinerEditor"]),
         .executable(name: "XiahLiner", targets: ["XiahLinerApp"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/tree-sitter/swift-tree-sitter", from: "0.9.0"),
+        .package(url: "https://github.com/tree-sitter/tree-sitter-rust", from: "0.24.0"),
+        .package(url: "https://github.com/tree-sitter/tree-sitter-cpp", from: "0.23.0")
+    ],
     targets: [
         .target(
             name: "XiahLinerCore",
@@ -18,7 +23,12 @@ let package = Package(
         ),
         .target(
             name: "XiahLinerEditor",
-            dependencies: ["XiahLinerCore"],
+            dependencies: [
+                "XiahLinerCore",
+                .product(name: "SwiftTreeSitter", package: "swift-tree-sitter"),
+                .product(name: "TreeSitterRust", package: "tree-sitter-rust"),
+                .product(name: "TreeSitterCPP", package: "tree-sitter-cpp")
+            ],
             path: "Sources/XiahLinerEditor"
         ),
         .target(

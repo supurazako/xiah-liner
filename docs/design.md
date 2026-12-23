@@ -158,7 +158,8 @@ XiahLinerApp (実行ファイル: main.swift)
 
 ### 3.9 コードブロックの編集・テーマ・コピー
 
-- **テーマ反転**: `Theme.codeBackground` はライトテーマで濃いスレート（`#1e2129`）、ダークテーマで明るい用紙色（`#eeede6`）になる動的カラー。コード用の文字色・キーワード・文字列・コメント・数値・型・リンク色もすべて `Theme` の動的カラー（`codeTextColor` / `codeKeywordColor` など）にし、`SyntaxHighlighter` はそれらを使う。ブロック枠線は `codeBorderColor` の半透明。
+- **テーマ反転**: `Theme.codeBackground` はライトテーマで濃いスレート（`#1e2129`）、ダークテーマで明るい用紙色（`#eeede6`）になる動的カラー。コード用の文字色・キーワード・文字列・コメント・数値・型・関数・リンク色もすべて `Theme` の動的カラー（`codeTextColor` / `codeKeywordColor` / `codeFunctionColor` など）にし、ハイライタはそれらを使う。ブロック枠線は `codeBorderColor` の半透明。
+- **ハイライタ**: `SyntaxHighlighter.highlight` の入口は 1 つのまま。`rust` / `rs` と `cpp` / `c++` / `cc` / `cxx` / `hpp` / `hxx` / `hh` / `ino` は `TreeSitterHighlighter`（`SwiftTreeSitter` + `tree-sitter-rust` + `tree-sitter-cpp`）でパースし、`highlights.scm` 相当のクエリのキャプチャ名を `Theme.code*` にマップする（キーワード、文字列・エスケープ、コメント、数値・定数、型・コンストラクタ・名前空間・ライフタイム、関数・マクロ・属性、`self`/`this` などのビルトイン変数）。クエリはアプリのリソースバンドルに依存しないよう Swift の文字列に埋め込んでいる。それ以外の言語やパース失敗時は従来の正規表現ハイライタにフォールバックする。
 - **編集**: 通常のコードブロック（`filePath == nil`）は NORMAL モードで `i` / `a` / `I` / `A`、またはダブルクリックで INSERT 編集に入る。
   - `CodeRowView` の本文は `CodeTextView`（`NSTextView` サブクラス）。INSERT 中は生のコードを等幅フォント・`codeTextColor` で表示し、`insertionPointColor` も `codeTextColor` にして暗い背景でもカーソルが見えるようにする。ハイライトは INSERT を抜けたとき（行の再構築時）に再適用する。
   - `CodeTextView.keyDown` が `Enter`（現在行の先頭空白を引き継いで改行）、`Tab`（4 スペース挿入）、`Shift+Tab`（現在行の先頭空白を最大 4 つ削除）、`Esc` / `jj`（NORMAL へ。`jj` は `RowTextView` と同じく直前の `j` を消して 2 文字目を飲み込む）、`Cmd+Z` / `Cmd+Shift+Z`（Undo / Redo）を処理する。日本語 IME 変換中の `Esc` は IME に渡す。
@@ -211,10 +212,11 @@ XiahLinerApp (実行ファイル: main.swift)
 ## 5. テスト
 
 - `XiahLinerCoreTests`（32 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、表（パイプテーブル）のパース・寄せ指定・エスケープ・不正時のフォールバック、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット、ワークスペース状態の保存・読み込み・破損耐性、外部文書の正規形検証（環境変数指定時）。
-- `XiahLinerEditorTests`（74 件）:
+- `XiahLinerEditorTests`（78 件）:
   - `EditorKeyTests`（59 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。日本語 IME 変換中（marked text）の Enter / Tab がノード追加・字下げにならないこと、表ノードの描画高・選択・コピー・削除・Undo も検証。移動・折りたたみ・zm/zr・`zz` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
   - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
   - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。
+  - `SyntaxHighlighterTests`（4 件）: Rust / C++ が Tree-sitter でキーワード・文字列・コメント・数値・型・関数・属性・プリプロセッサ・ライフタイム・メソッド呼び出しまで正しい色になること、Rust の文字リテラルとライフタイムの区別、その他の言語が正規表現ハイライタにフォールバックすること。
 - `XiahLinerUITests`（17 件）: `MainWindowController` を組み立て、レイアウト（サイドバー幅・ステータスバー高・エディタ幅・タブバー高）、タブ構成・分割ペイン・ズーム位置・カレントノード・サイドバー幅／折りたたみの再起動復元、which-key の内容、プロンプトと Tab 補完（`:touch` / `:mkdir` のフォルダ・ドキュメント補完を含む）、ヘルプペイン、分割ペインの独立ズームとフォーカス移動、サイドバーからのドキュメント切り替え、`:touch` / `:mkdir` のサイドバー反映と新規ドキュメントの自動保存、位置表示、タブ（`Cmd+T` 相当の新規タブ、`Cmd+1..9` 相当の切り替え、`gt`/`gT`、タブごとの分割・ズーム保持、タブバーのクリック・`×`・`+`、最後のタブの保護、プロンプトのキャンセル）、サイドバーの折りたたみ・復元と幅の記憶（`Cmd+Shift+B` 相当と `:sidebar`）、INSERT 中のタブ切り替え・新規タブ・現在タブ選択・ヘルプ開閉でフォーカスとモードが壊れないこと（入力・Esc が効き続けること）を検証。
 - `XIAH_SNAPSHOT_PATH` を設定すると `testSnapshotWhenRequested` が `cacheDisplay` でウィンドウの PNG を書き出す（README の画像はこれで生成）。
 
@@ -223,7 +225,7 @@ XiahLinerApp (実行ファイル: main.swift)
 - **SwiftUI ではなく AppKit**: キーイベントと first responder を直接制御したかったため。SwiftUI を挟まず、ウィンドウ・サイドバー・ステータスバーも AppKit で書いている。
 - **行ごとの `NSTextView`**: 1 つの巨大なテキストビューでリッチテキストと画像を扱うより、ノード単位の構造操作・高さ計算・モーダルキー処理が単純になる。数百ノードまでは快適。1 万ノード規模を狙う場合は行ビューの再利用や仮想化が必要。
 - **TextKit 1**: TextKit 2 は `NSTextView` の一部 API がまだ過渡期で、`layoutManager.usedRect` による高さ計算が確実な TextKit 1 を選んだ。
-- **シンタックスハイライトは自前の正規表現**: 依存ゼロで十分見られる品質。Tree-sitter や Splash に差し替えられるよう `SyntaxHighlighter` に閉じ込めてある。
+- **シンタックスハイライト**: Rust と C++ は Tree-sitter（`SwiftTreeSitter` + 公式の `tree-sitter-rust` / `tree-sitter-cpp` パーサ）で高精度にハイライトする。Splash は Swift 専用のため採用せず、Highlightr は JavaScriptCore + highlight.js でバンドルが重くメンテナンスも終了しているため見送った。その他の言語は自前の正規表現ハイライタ（依存なし）を使い、`SyntaxHighlighter` の API の裏に閉じ込めてある。
 - **Undo はスナップショット方式**: 実装が単純でバグが入りにくい。ノード数が大きくなったら差分ベースに置き換える余地がある。
 - **`:split` は左右分割**: 単一 `NSSplitView` では縦横混在を扱いにくいため、v0.1.0 では両コマンドとも左右分割にしている。上下分割はペインを再帰的な分割ツリーにする必要がある。
 - **カーソルは描画後テキスト基準**: NORMAL モードのカーソルは「見えている文字」の上に置き、INSERT へ入るときだけ `RenderMapping` で raw Markdown のオフセットに変換する。生の `**` や URL の上にカーソルが乗る不自然さを避けつつ、`a` で閉じ `**` の手前に正しく挿入できる。

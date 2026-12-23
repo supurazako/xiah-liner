@@ -60,6 +60,10 @@ public enum Theme {
         light: NSColor(calibratedRed: 0.45, green: 0.86, blue: 0.78, alpha: 1),
         dark: NSColor(calibratedRed: 0.02, green: 0.44, blue: 0.42, alpha: 1)
     )
+    public static let codeFunctionColor = dynamic(
+        light: NSColor(calibratedRed: 0.98, green: 0.87, blue: 0.55, alpha: 1),
+        dark: NSColor(calibratedRed: 0.55, green: 0.38, blue: 0.02, alpha: 1)
+    )
     public static let codeLinkColor = dynamic(
         light: NSColor(calibratedRed: 0.52, green: 0.78, blue: 1.00, alpha: 1),
         dark: NSColor(calibratedRed: 0.05, green: 0.32, blue: 0.70, alpha: 1)

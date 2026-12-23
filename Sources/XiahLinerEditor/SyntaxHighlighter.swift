@@ -1,7 +1,9 @@
 import AppKit
 
-/// Small regex based syntax highlighter with no external dependencies.
-/// Good enough for reading code snippets; can be swapped for Tree-sitter/Splash later.
+/// Syntax highlighter for code blocks.
+///
+/// Rust and C++ use Tree-sitter grammars (`TreeSitterHighlighter`) for accurate tokenization.
+/// Other languages fall back to a small regex based highlighter with no external dependencies.
 public enum SyntaxHighlighter {
 
     public static func highlight(code: String, language: String, font: NSFont = Theme.codeFont, baseColor: NSColor = Theme.codeTextColor) -> NSAttributedString {
@@ -14,6 +16,9 @@ public enum SyntaxHighlighter {
             .paragraphStyle: paragraph
         ]
         let result = NSMutableAttributedString(string: code, attributes: baseAttributes)
+        if TreeSitterHighlighter.apply(to: result, code: code, language: language) {
+            return result
+        }
         let language = language.lowercased()
         let rules = rules(for: language)
         let ns = code as NSString
@@ -48,7 +53,7 @@ public enum SyntaxHighlighter {
             apply(lineComment, attributes: commentAttributes)
         }
         // Strings (single, double, backtick).
-        apply(#"""(?:[^"\\\n]|\\.)*""#, attributes: stringAttributes)
+        apply(#""(?:[^"\\\n]|\\.)*""#, attributes: stringAttributes)
         apply(#"'(?:[^'\\\n]|\\.)*'"#, attributes: stringAttributes)
         if rules.backtickStrings {
             apply(#"`(?:[^`\\]|\\.)*`"#, attributes: stringAttributes)
