@@ -1836,6 +1836,26 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(editor.zoomNodeID, id)
     }
 
+    func testZTScrollsLastRowToTopEvenWhenContentIsShort() {
+        loadMarkdown("- one\n- two\n- three\n")
+        press("G") // last node
+        let id = editor.currentID!
+        let row = editor.rowFrameForTesting(id)
+        XCTAssertGreaterThan(editor.visibleHeightForTesting, 100)
+        XCTAssertGreaterThan(row.minY, 0)
+
+        press("z"); press("t")
+        XCTAssertEqual(editor.scrollOffsetForTesting, row.minY, accuracy: 2.0,
+                       "the last row should reach the top; blank space below is scrollable")
+        XCTAssertEqual(editor.currentID, id)
+        XCTAssertNil(editor.zoomNodeID)
+
+        // Scrolling back to the top still works and shows the first node.
+        press("g"); press("g")
+        XCTAssertEqual(editor.scrollOffsetForTesting, 0, accuracy: 2.0)
+        XCTAssertEqual(currentText, "one")
+    }
+
     func testTextObjectsWordOperationsOnBullet() {
         loadMarkdown("- alpha beta gamma\n")
         press("d"); press("i"); press("w")

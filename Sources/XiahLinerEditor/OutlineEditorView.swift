@@ -69,6 +69,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     private var rowByID: [UUID: RowView] = [:]
     private var visibleNodes: [OutlineDocument.VisibleNode] = []
     private var lastLayoutWidth: CGFloat = 0
+    private var lastLayoutHeight: CGFloat = 0
 
     private var undoStack: [OutlineDocument] = []
     private var redoStack: [OutlineDocument] = []
@@ -155,11 +156,17 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     public override func layout() {
         super.layout()
         scrollView.frame = bounds
-        let width = scrollView.contentSize.width
-        if width > 0, abs(width - lastLayoutWidth) > 0.5 {
-            lastLayoutWidth = width
-            layoutRows()
+        let size = scrollView.contentSize
+        var needsLayout = false
+        if size.width > 0, abs(size.width - lastLayoutWidth) > 0.5 {
+            lastLayoutWidth = size.width
+            needsLayout = true
         }
+        if size.height > 0, abs(size.height - lastLayoutHeight) > 0.5 {
+            lastLayoutHeight = size.height
+            needsLayout = true
+        }
+        if needsLayout { layoutRows() }
     }
 
     /// Makes the editor the first responder and refreshes the status bar.
@@ -449,7 +456,10 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             row.frame = NSRect(x: 0, y: y, width: width, height: height)
             y += height + 2
         }
-        let contentHeight = max(y + 24, scrollView.contentSize.height)
+        let visibleHeight = scrollView.contentSize.height
+        // Reserve one viewport of blank space below the content so that any row (including the
+        // last one) can be scrolled up to the top of the view, even when the document is short.
+        let contentHeight = max(y + 24, visibleHeight) + visibleHeight
         canvas.frame = NSRect(x: 0, y: 0, width: width, height: contentHeight)
     }
 
