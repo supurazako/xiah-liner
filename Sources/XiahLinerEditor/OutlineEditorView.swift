@@ -363,6 +363,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     func codeRowForTesting(_ nodeID: UUID) -> CodeRowView? { rowFor(nodeID) as? CodeRowView }
     /// The bullet row view for `nodeID` (used by tests).
     func bulletRowForTesting(_ nodeID: UUID) -> BulletRowView? { rowFor(nodeID) as? BulletRowView }
+    /// The table row view for `nodeID` (used by tests).
+    func tableRowForTesting(_ nodeID: UUID) -> TableRowView? { rowFor(nodeID) as? TableRowView }
     /// Current NORMAL-mode cursor column inside a code block (UTF-16 offset).
     var codeCursorColumnForTesting: Int { codeCursorColumn }
     /// Whether the current code row is drawing its NORMAL-mode block cursor.
@@ -1713,12 +1715,75 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
                 } else {
                     enterCodeEditing(caret: .index(codeCaretOffset(for: start, in: block.content)))
                 }
+            } else if case .table = node.kind {
+                let caret: InsertCaret = (start == .beforeCursor || start == .firstNonBlank) ? .start : .end
+                enterTableEditing(caret: caret)
             } else {
                 showMessage("このノードは編集できません")
             }
             return
         }
         enterInsert(caret: .index(rawCaretOffset(for: start)), pushUndo: true)
+    }
+
+    /// Enters INSERT mode for editing a table's raw Markdown (like a code block).
+    private func enterTableEditing(caret: InsertCaret = .end) {
+        guard let id = currentID, let node = session.document.node(id: id), case .table = node.kind else { return }
+        pushUndoSnapshot()
+        mode = .insert
+        visualAnchorID = nil
+        if pendingKeys != nil { setPendingKeys(nil) }
+        for row in orderedRows {
+            (row as? BulletRowView)?.setCursorColumn(nil)
+            (row as? CodeRowView)?.setCodeCursorColumn(nil)
+        }
+        if let row = rowFor(id) as? TableRowView {
+            row.beginEditing(caret: caret)
+            layoutRows()
+        }
+        delegate?.editor(self, didChangeMode: mode)
+        setActive()
+        scrollCurrentToVisible()
+        notifyPosition()
+    }
+
+    /// Parses the edited table draft and commits it to the document.
+    /// Returns false only when `allowStay` is true and the draft is not a valid table.
+    private func commitTableEditingIfNeeded(allowStay: Bool) -> Bool {
+        guard let id = currentID, let node = session.document.node(id: id), case .table(let original) = node.kind,
+              let row = rowFor(id) as? TableRowView, row.isEditing else { return true }
+        var lines = row.draftMarkdown.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        guard let table = MarkdownDocument.parseTableBlock(lines) else {
+            if allowStay {
+                showMessage("表として解釈できません（ヘッダー行・区切り行・列数を確認）")
+                return false
+            }
+            // Leaving the table editor via focus change / tab switch: keep the original table.
+            row.endEditing()
+            showMessage("表として解釈できなかったため元の表に戻しました")
+            return true
+        }
+        if table != original {
+            var document = session.document
+            document.update(id: id) { node in
+                node.kind = .table(table)
+                node.text = ""
+            }
+            session.setDocument(document)
+            showMessage("表を更新しました")
+        }
+        row.endEditing()
+        return true
+    }
+
+    func rowDidRequestEndTableEditing(_ nodeID: UUID) {
+        guard mode == .insert else { return }
+        if commitTableEditingIfNeeded(allowStay: true) {
+            exitInsertToNormal()
+        }
     }
 
     /// Enters INSERT mode for a plain (non file-referenced) code block.
@@ -1783,6 +1848,10 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
 
     private func exitInsertToNormal() {
         guard mode == .insert else { return }
+        // Commit a table being edited (revert when invalid, since focus is leaving it).
+        if let id = currentID, let row = rowFor(id) as? TableRowView, row.isEditing {
+            _ = commitTableEditingIfNeeded(allowStay: false)
+        }
         // Where was the caret in the raw Markdown? After leaving INSERT the block cursor
         // should sit on the rendered character next to it.
         let rawCaret = rowFor(currentID)?.caretRawOffset
@@ -1948,6 +2017,12 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
                 return
             }
             enterCodeEditing(caret: caretIndex.map { InsertCaret.index($0) } ?? .end)
+            return
+        }
+        // Tables: double-click edits the raw Markdown table.
+        if let node = session.document.node(id: nodeID), case .table = node.kind {
+            setCurrent(nodeID, scroll: false)
+            enterTableEditing(caret: .end)
             return
         }
         // Double-click passes an insertion offset in the rendered text; translate it to raw Markdown.

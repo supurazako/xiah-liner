@@ -35,6 +35,8 @@ protocol RowActionDelegate: AnyObject {
     func rowDidRequestSelectPreservingFocus(_ nodeID: UUID)
     /// NORMAL-mode keys typed while a read-only code text view has focus are forwarded to the editor.
     func rowDidRequestForwardNormalKey(_ nodeID: UUID, event: NSEvent)
+    /// Esc / jj while editing a table's raw Markdown.
+    func rowDidRequestEndTableEditing(_ nodeID: UUID)
 }
 
 /// Base class for the views that make up the visible outline. Rows use top-left coordinates.
@@ -1162,16 +1164,114 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     var isCodeCursorVisibleForTesting: Bool { codeCursorColumn != nil && !cursorRect.isEmpty }
 }
 
+// MARK: - TableTextView
+
+protocol TableTextViewDelegate: AnyObject {
+    func tableTextViewDidChange(_ textView: TableTextView)
+    func tableTextViewDidRequestEscape(_ textView: TableTextView)
+}
+
+/// Text view used while editing a table's raw Markdown in INSERT mode.
+final class TableTextView: NSTextView, NSTextViewDelegate {
+    weak var tableDelegate: TableTextViewDelegate?
+    var isEditingMode = false
+    private var lastKeyWasPlainJ = false
+
+    static func make() -> TableTextView {
+        let view = TableTextView(frame: .zero)
+        view.configure()
+        return view
+    }
+
+    private func configure() {
+        isEditable = false
+        isSelectable = false
+        isRichText = false
+        importsGraphics = false
+        allowsUndo = true
+        drawsBackground = false
+        textContainerInset = .zero
+        textContainer?.lineFragmentPadding = 0
+        isVerticallyResizable = true
+        isHorizontallyResizable = false
+        minSize = .zero
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        usesFindBar = false
+        isFieldEditor = false
+        textContainer?.widthTracksTextView = true
+        textContainer?.heightTracksTextView = false
+        textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        insertionPointColor = Theme.tableTextColor
+        delegate = self
+    }
+
+    func textDidChange(_ notification: Notification) {
+        tableDelegate?.tableTextViewDidChange(self)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if !isEditingMode {
+            super.keyDown(with: event)
+            return
+        }
+        // `jj` leaves table editing, like bullet/code editing.
+        if mods.isEmpty, event.characters == "j", !hasMarkedText() {
+            if lastKeyWasPlainJ, let tableDelegate {
+                let selection = selectedRange()
+                let ns = string as NSString
+                if selection.length == 0,
+                   selection.location > 0,
+                   selection.location <= ns.length,
+                   ns.character(at: selection.location - 1) == 0x6A {
+                    insertText("", replacementRange: NSRange(location: selection.location - 1, length: 1))
+                    lastKeyWasPlainJ = false
+                    tableDelegate.tableTextViewDidRequestEscape(self)
+                    return
+                }
+            }
+            lastKeyWasPlainJ = true
+        } else {
+            lastKeyWasPlainJ = false
+        }
+        if mods.contains(.command) {
+            super.keyDown(with: event)
+            return
+        }
+        if mods.isEmpty || mods == .shift {
+            if hasMarkedText() {
+                super.keyDown(with: event)
+                return
+            }
+            if event.keyCode == 53 {
+                tableDelegate?.tableTextViewDidRequestEscape(self)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+}
+
 // MARK: - TableRowView
 
-/// Renders a Markdown pipe table as a grid (header + body rows). Read-only; selecting the row
-/// works like any other node (dd / yy / zoom etc. operate on the table node).
-final class TableRowView: RowView {
+/// Renders a Markdown pipe table as a grid (header + body rows). `i` / `a` or double-click
+/// edits the raw Markdown in place; leaving INSERT parses it back into the grid.
+final class TableRowView: RowView, TableTextViewDelegate {
 
     private weak var actionDelegate: RowActionDelegate?
+    private let textView = TableTextView.make()
     private var table = Node.Table()
     private var depth = 0
     private var isCurrent = false
+    private(set) var isEditing = false
     private var boxRect = NSRect.zero
     private var columnWidths: [CGFloat] = []
     private var rowRects: [NSRect] = []
@@ -1182,6 +1282,9 @@ final class TableRowView: RowView {
     init(nodeID: UUID, delegate: RowActionDelegate) {
         self.actionDelegate = delegate
         super.init(nodeID: nodeID)
+        textView.tableDelegate = self
+        textView.isHidden = true
+        addSubview(textView)
     }
 
     required init?(coder: NSCoder) {
@@ -1199,6 +1302,61 @@ final class TableRowView: RowView {
     override func setCurrent(_ isCurrent: Bool) {
         self.isCurrent = isCurrent
         needsDisplay = true
+    }
+
+    var isEditingForTesting: Bool { isEditing }
+    var draftMarkdown: String { textView.string }
+    var tableTextViewForTesting: TableTextView { textView }
+
+    override func beginEditing(caret: InsertCaret) {
+        guard !isEditing else { return }
+        isEditing = true
+        let markdown = MarkdownDocument.serialize(OutlineDocument(nodes: [Node(kind: .table(table), text: "")]))
+        let initial = markdown.hasSuffix("\n") ? String(markdown.dropLast()) : markdown
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        paragraph.lineBreakMode = .byWordWrapping
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Theme.codeFont,
+            .foregroundColor: Theme.tableTextColor,
+            .paragraphStyle: paragraph
+        ]
+        textView.isEditingMode = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isHidden = false
+        textView.string = initial
+        textView.typingAttributes = attributes
+        textView.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: (initial as NSString).length))
+        textView.insertionPointColor = Theme.tableTextColor
+        needsDisplay = true
+        window?.makeFirstResponder(textView)
+        let length = (initial as NSString).length
+        let location: Int
+        switch caret {
+        case .start: location = 0
+        case .end: location = length
+        case .index(let index): location = min(max(index, 0), length)
+        }
+        textView.setSelectedRange(NSRange(location: location, length: 0))
+    }
+
+    func endEditing() {
+        guard isEditing else { return }
+        isEditing = false
+        textView.isEditingMode = false
+        textView.isEditable = false
+        textView.isSelectable = false
+        textView.isHidden = true
+        needsDisplay = true
+    }
+
+    func tableTextViewDidChange(_ textView: TableTextView) {
+        actionDelegate?.rowDidRequestRelayout()
+    }
+
+    func tableTextViewDidRequestEscape(_ textView: TableTextView) {
+        actionDelegate?.rowDidRequestEndTableEditing(nodeID)
     }
 
     private func makeAttributed(_ text: String, header: Bool, alignment: Node.ColumnAlignment) -> NSAttributedString {
@@ -1220,6 +1378,17 @@ final class TableRowView: RowView {
     override func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
         let contentX = 16 + CGFloat(depth) * 22 + 4
         let available = max(180, width - contentX - 16)
+        if isEditing {
+            let textWidth = max(120, available - cellPaddingX * 2)
+            let textHeight = max(sizeTextViewToFit(textView, width: textWidth), 24)
+            let boxHeight = textHeight + cellPaddingY * 2
+            boxRect = NSRect(x: contentX, y: 2, width: available, height: boxHeight)
+            textView.frame = NSRect(x: contentX + cellPaddingX, y: 2 + cellPaddingY, width: textWidth, height: textHeight)
+            columnWidths = []
+            rowRects = []
+            renderedRows = []
+            return boxHeight + 4
+        }
         let columns = table.columnCount
         guard columns > 0 else {
             boxRect = .zero
@@ -1311,6 +1480,14 @@ final class TableRowView: RowView {
         }
 
         let outerPath = NSBezierPath(roundedRect: boxRect, xRadius: 6, yRadius: 6)
+        if isEditing {
+            Theme.tableHeaderBackground.setFill()
+            outerPath.fill()
+            Theme.tableBorder.setStroke()
+            outerPath.lineWidth = 1
+            outerPath.stroke()
+            return
+        }
         if let headerRow = rowRects.first {
             NSGraphicsContext.saveGraphicsState()
             outerPath.addClip()
@@ -1359,6 +1536,10 @@ final class TableRowView: RowView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2, !isEditing {
+            actionDelegate?.rowDidRequestEnterInsert(nodeID, caretIndex: nil)
+            return
+        }
         actionDelegate?.rowDidRequestSelect(nodeID)
     }
 }

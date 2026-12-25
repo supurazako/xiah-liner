@@ -1597,11 +1597,6 @@ final class EditorKeyTests: XCTestCase {
         press("k")
         XCTAssertEqual(editor.currentID, tableID)
 
-        // Table nodes are read-only: i just shows a message and stays in NORMAL.
-        press("i")
-        XCTAssertEqual(editor.mode, .normal)
-        XCTAssertTrue(delegate.lastMessage.contains("編集できません"), delegate.lastMessage)
-
         // yy copies the table as Markdown.
         press("y"); press("y")
         let yanked = NSPasteboard.general.string(forType: .string) ?? ""
@@ -1614,6 +1609,61 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(currentText, "次")
         press("u")
         XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "表: 項目 / Basic / Tab5", "次"])
+    }
+
+    func testTableCanBeEditedInPlaceAndUpdatesGrid() {
+        let markdown = """
+        - 表
+          | 項目 | Basic |
+          | --- | ---: |
+          | 遅延 | 66.61 ms |
+        - 次
+        """
+        loadMarkdown(markdown)
+        let tableID = session.document.nodes[0].children[0].id
+        press("j")
+        XCTAssertEqual(editor.currentID, tableID)
+
+        press("i")
+        XCTAssertEqual(editor.mode, .insert)
+        let row = editor.tableRowForTesting(tableID)!
+        XCTAssertTrue(row.isEditingForTesting)
+        let textView = row.tableTextViewForTesting
+        XCTAssertTrue(window.firstResponder === textView, "the table text view should take focus in INSERT mode")
+        XCTAssertEqual(textView.string, "| 項目 | Basic |\n| --- | ---: |\n| 遅延 | 66.61 ms |")
+
+        textView.string = "| 項目 | Basic |\n| --- | ---: |\n| 遅延 | 10.42 ms |\n| 受信 | 100/100 |"
+        pressEscape()
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(editor.currentID, tableID)
+        guard case .table(let table) = session.document.node(id: tableID)?.kind else { return XCTFail("expected table") }
+        XCTAssertEqual(table.rows, [["遅延", "10.42 ms"], ["受信", "100/100"]])
+        XCTAssertEqual(table.alignments, [.left, .right])
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "表: 項目 / Basic", "次"])
+        XCTAssertEqual(MarkdownDocument.serialize(session.document), "- 表\n  | 項目 | Basic |\n  | --- | ---: |\n  | 遅延 | 10.42 ms |\n  | 受信 | 100/100 |\n- 次\n")
+
+        // Undo restores the previous table in one step.
+        press("u")
+        guard case .table(let restored) = session.document.node(id: tableID)?.kind else { return XCTFail("expected table") }
+        XCTAssertEqual(restored.rows, [["遅延", "66.61 ms"]])
+
+        // Double-click / rowDidRequestEnterInsert enters editing; an invalid draft stays in editing.
+        editor.rowDidRequestEnterInsert(tableID, caretIndex: nil)
+        XCTAssertEqual(editor.mode, .insert)
+        let editRow = editor.tableRowForTesting(tableID)!
+        XCTAssertTrue(editRow.isEditingForTesting)
+        editRow.tableTextViewForTesting.string = "| broken |"
+        pressEscape()
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertTrue(delegate.lastMessage.contains("表として解釈できません"), delegate.lastMessage)
+
+        // Fixing the draft and pressing Esc commits it.
+        editRow.tableTextViewForTesting.string = "| A | B |\n| - | - |\n| 1 | 2 |"
+        pressEscape()
+        XCTAssertEqual(editor.mode, .normal)
+        guard case .table(let fixed) = session.document.node(id: tableID)?.kind else { return XCTFail("expected table") }
+        XCTAssertEqual(fixed.header, ["A", "B"])
+        XCTAssertEqual(fixed.rows, [["1", "2"]])
     }
 
     // MARK: - Japanese IME composition (marked text)
