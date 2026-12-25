@@ -245,6 +245,15 @@ public enum MarkdownDocument {
 
     // MARK: - Pipe tables
 
+    /// Parses a standalone pipe-table block. All lines must belong to the table
+    /// (header row, separator row, optional body rows); returns nil otherwise.
+    public static func parseTableBlock(_ lines: [String]) -> Node.Table? {
+        guard !lines.isEmpty, let parsed = parseTable(lines: lines, startingAt: 0), parsed.nextIndex == lines.count else {
+            return nil
+        }
+        return parsed.table
+    }
+
     /// Parses consecutive lines that start with `|` (after indentation) into a table.
     /// Returns nil when there is no valid header + separator pair, so malformed text stays raw.
     private static func parseTable(lines: [String], startingAt start: Int) -> (table: Node.Table, nextIndex: Int)? {

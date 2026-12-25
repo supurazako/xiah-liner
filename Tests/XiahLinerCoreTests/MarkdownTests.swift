@@ -146,6 +146,15 @@ final class MarkdownTests: XCTestCase {
         XCTAssertTrue(serialized.contains("| x \\| y | z |"), serialized)
     }
 
+    func testParseTableBlock() {
+        let table = MarkdownDocument.parseTableBlock(["| a | b | c |", "| - | - | - |", "| d | e | f|"])
+        XCTAssertEqual(table?.header, ["a", "b", "c"])
+        XCTAssertEqual(table?.alignments, [.left, .left, .left])
+        XCTAssertEqual(table?.rows, [["d", "e", "f"]])
+        XCTAssertNil(MarkdownDocument.parseTableBlock(["| a | b |", "not a separator"]))
+        XCTAssertNil(MarkdownDocument.parseTableBlock(["| a | b |", "| - | - |", "trailing text"]))
+    }
+
     func testMalformedTableIsKeptAsText() {
         let markdown = """
         - メモ

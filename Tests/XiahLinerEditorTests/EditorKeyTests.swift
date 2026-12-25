@@ -705,6 +705,39 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(session.document.nodes[0].children[0].children.map(\.text), ["B1"])
     }
 
+    func testTypingPipeTableInNodeConvertsToTableOnEscape() {
+        loadMarkdown("- \n- 次\n")
+        let firstID = session.document.nodes[0].id
+        press("i")
+        type("| a | b | c |\n| - | - | - |\n| d | e | f|")
+        pressEscape()
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(editor.currentID, firstID)
+        guard case .table(let table) = session.document.nodes[0].kind else { return XCTFail("expected table") }
+        XCTAssertEqual(table.header, ["a", "b", "c"])
+        XCTAssertEqual(table.alignments, [.left, .left, .left])
+        XCTAssertEqual(table.rows, [["d", "e", "f"]])
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表: a / b / c", "次"])
+        XCTAssertEqual(MarkdownDocument.serialize(session.document), "| a | b | c |\n| --- | --- | --- |\n| d | e | f |\n- 次\n")
+        XCTAssertTrue(delegate.lastMessage.contains("表として表示"), delegate.lastMessage)
+
+        press("u")
+        guard case .bullet = session.document.nodes[0].kind else { return XCTFail("undo should restore the bullet") }
+        XCTAssertEqual(session.document.nodes[0].text, "")
+    }
+
+    func testTypingPipeTableUnderLabelBecomesChildTable() {
+        loadMarkdown("- 表\n- 次\n")
+        press("A") // append at the end of "表"
+        type("\n| a | b | c |\n| - | - | - |\n| d | e | f|")
+        pressEscape()
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "表: a / b / c", "次"])
+        XCTAssertEqual(session.document.nodes[0].text, "表")
+        guard case .table(let table) = session.document.nodes[0].children[0].kind else { return XCTFail("expected child table") }
+        XCTAssertEqual(table.rows, [["d", "e", "f"]])
+        XCTAssertEqual(MarkdownDocument.serialize(session.document), "- 表\n  | a | b | c |\n  | --- | --- | --- |\n  | d | e | f |\n- 次\n")
+    }
+
     func testCheckboxToggle() {
         pressReturn(command: true) // A -> unchecked task
         XCTAssertEqual(node(editor.currentID)?.checkbox, false)

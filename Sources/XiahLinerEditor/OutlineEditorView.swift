@@ -1791,6 +1791,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             undoStack.removeLast()
         }
         mode = .normal
+        let convertedTable = convertTypedTableIfNeeded()
         if let id = currentID, let node = session.document.node(id: id), let rawCaret {
             if node.isBullet {
                 let mapping = InlineRenderer.renderMapping(node.text)
@@ -1826,6 +1827,69 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         delegate?.editor(self, didChangeMode: mode)
         reloadRows()
         focus()
+        if convertedTable {
+            showMessage("表として表示しました")
+        }
+    }
+
+    /// If the node being edited contains a valid pipe-table block at the end of its text
+    /// (typed with Shift+Enter), convert it into a table node on leaving INSERT.
+    /// - A node whose whole text is a table becomes a table node.
+    /// - Text before the table stays as the bullet and the table becomes its first child.
+    private func convertTypedTableIfNeeded() -> Bool {
+        guard let id = currentID, let node = session.document.node(id: id), node.isBullet else { return false }
+        var lines = node.text.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        guard !lines.isEmpty else { return false }
+
+        var blockStart: Int?
+        var blockEnd: Int?
+        var parsedTable: Node.Table?
+        var index = 0
+        while index < lines.count {
+            if lines[index].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                var end = index
+                while end < lines.count, lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                    end += 1
+                }
+                if let table = MarkdownDocument.parseTableBlock(Array(lines[index..<end])) {
+                    blockStart = index
+                    blockEnd = end
+                    parsedTable = table
+                    break
+                }
+                index = end
+            } else {
+                index += 1
+            }
+        }
+        guard let start = blockStart, let end = blockEnd, end == lines.count, let table = parsedTable else {
+            return false
+        }
+        guard let path = session.document.indexPath(of: id) else { return false }
+
+        var document = session.document
+        if start == 0 {
+            // The whole node is a table. Do not drop existing children silently.
+            guard node.children.isEmpty else { return false }
+            document.update(id: id) { node in
+                node.kind = .table(table)
+                node.text = ""
+            }
+        } else {
+            var prefix = Array(lines[0..<start])
+            while let last = prefix.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+                prefix.removeLast()
+            }
+            guard !prefix.isEmpty else { return false }
+            document.update(id: id) { $0.text = prefix.joined(separator: "\n") }
+            let tableNode = Node(kind: .table(table), text: "")
+            document.insert(tableNode, at: path + [0])
+        }
+        session.setDocument(document)
+        return true
     }
 
     private func insertNodeAndEdit(below: Bool) {
