@@ -59,10 +59,32 @@ class RowView: NSView {
         visualSelected = selected
         needsDisplay = true
     }
+    /// Characterwise visual (`v`) selection range in rendered/code UTF-16 offsets.
+    func setCharacterSelection(_ range: NSRange?) {}
     func beginEditing(caret: InsertCaret) {}
     func refreshSearch(query: String?) {}
     /// Caret position (UTF-16 offset) while this row is being edited in INSERT mode.
     var caretRawOffset: Int? { nil }
+}
+
+/// Draws a characterwise visual selection behind the row's text view.
+func drawCharacterSelection(_ range: NSRange?, in textView: NSTextView) {
+    guard let range, range.length > 0,
+          let layoutManager = textView.layoutManager,
+          let container = textView.textContainer else { return }
+    let length = (textView.string as NSString).length
+    guard range.location >= 0, NSMaxRange(range) <= length else { return }
+    let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+    guard glyphRange.length > 0 else { return }
+    Theme.accent.withAlphaComponent(0.28).setFill()
+    layoutManager.enumerateEnclosingRects(
+        forGlyphRange: glyphRange,
+        withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+        in: container
+    ) { rect, _ in
+        let drawRect = rect.offsetBy(dx: textView.frame.minX, dy: textView.frame.minY)
+        NSBezierPath(roundedRect: drawRect, xRadius: 2, yRadius: 2).fill()
+    }
 }
 
 /// One-line height of the current code font (used for empty code blocks and cursor heights).
@@ -241,6 +263,7 @@ final class BulletRowView: RowView {
     /// Rendered UTF-16 offset of the NORMAL-mode block cursor, or nil when the cursor is hidden.
     private var cursorColumn: Int?
     private var cursorRect = NSRect.zero
+    private var characterSelectionRange: NSRange?
 
     private let topPadding: CGFloat = 4
     private var lineHeight: CGFloat { Theme.bodyLineHeight }
@@ -387,6 +410,13 @@ final class BulletRowView: RowView {
         needsDisplay = true
     }
 
+    override func setCharacterSelection(_ range: NSRange?) {
+        if characterSelectionRange != range {
+            characterSelectionRange = range
+            needsDisplay = true
+        }
+    }
+
     // MARK: Editing
 
     override func beginEditing(caret: InsertCaret) {
@@ -462,6 +492,9 @@ final class BulletRowView: RowView {
             Theme.currentRowBackground.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
+
+        // Characterwise visual selection, drawn underneath the text view.
+        drawCharacterSelection(characterSelectionRange, in: textView)
 
         // NORMAL-mode block cursor, drawn underneath the text view.
         if !cursorRect.isEmpty {
@@ -745,6 +778,7 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     /// NORMAL-mode block cursor position (UTF-16 offset in the code), or nil when hidden.
     private var codeCursorColumn: Int?
     private var cursorRect = NSRect.zero
+    private var characterSelectionRange: NSRange?
 
     private var boxRect = NSRect.zero
     private var openButtonRect = NSRect.zero
@@ -821,6 +855,13 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     override func setCurrent(_ isCurrent: Bool) {
         self.isCurrent = isCurrent
         needsDisplay = true
+    }
+
+    override func setCharacterSelection(_ range: NSRange?) {
+        if characterSelectionRange != range {
+            characterSelectionRange = range
+            needsDisplay = true
+        }
     }
 
     /// Sets (or hides) the NORMAL-mode block cursor inside the code text.
@@ -1037,6 +1078,9 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         Theme.codeBorderColor.withAlphaComponent(0.35).setStroke()
         path.lineWidth = 1
         path.stroke()
+
+        // Characterwise visual selection inside the code, drawn underneath the text view.
+        drawCharacterSelection(characterSelectionRange, in: codeTextView)
 
         // NORMAL-mode block cursor inside the code, drawn underneath the text view.
         if !cursorRect.isEmpty {

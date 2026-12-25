@@ -577,7 +577,7 @@ final class EditorKeyTests: XCTestCase {
         loadMarkdown("- A\n  - A1\n    - A1a\n  - A2\n- B\n")
         press("g"); press("g") // A
         press("j") // A1
-        press("v"); press("j") // select A1, A1a
+        press("V"); press("j") // select A1, A1a
         press("d")
         XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["A", "A2", "B"])
         XCTAssertEqual(currentText, "A2")
@@ -595,7 +595,7 @@ final class EditorKeyTests: XCTestCase {
     }
 
     func testVisualModeDeleteAndYank() {
-        press("v")
+        press("V")
         XCTAssertEqual(editor.mode, .visual)
         press("j") // A..A1
         press("y")
@@ -607,12 +607,102 @@ final class EditorKeyTests: XCTestCase {
 
         press("g"); press("g") // A
         press("j") // A1
-        press("v")
+        press("V")
         press("j") // select A1 and A1a
         press("d")
         XCTAssertEqual(editor.mode, .normal)
         XCTAssertEqual(topLevelTexts, ["A", "B", "C"])
         XCTAssertEqual(session.document.nodes[0].children.map(\.text), ["A2"])
+    }
+
+    func testVisualCharacterSelectionYankDeleteAndChange() {
+        loadMarkdown("- alpha beta gamma\n- 二行目\n")
+        press("v")
+        XCTAssertEqual(editor.mode, .visual)
+        press("e") // select "alpha" (inclusive)
+        press("y")
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "alpha")
+        XCTAssertEqual(currentText, "alpha beta gamma")
+        XCTAssertEqual(editor.cursorColumnForTesting, 0)
+
+        press("0"); press("l"); press("l") // 'p'
+        press("v"); press("e") // select "pha"
+        press("d")
+        XCTAssertEqual(currentText, "al beta gamma")
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(editor.cursorColumnForTesting, 2)
+        press("u")
+        XCTAssertEqual(currentText, "alpha beta gamma")
+
+        press("0")
+        press("v"); press("e") // select "alpha"
+        press("c")
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertEqual(currentText, " beta gamma")
+        type("ALPHA")
+        pressEscape()
+        XCTAssertEqual(currentText, "ALPHA beta gamma")
+
+        // v cancels characterwise visual; V switches to nodewise visual, V again cancels.
+        press("0")
+        press("v")
+        press("V")
+        XCTAssertEqual(editor.mode, .visual)
+        let id = editor.currentID!
+        XCTAssertTrue(editor.bulletRowForTesting(id)?.visualSelected == true)
+        press("V")
+        XCTAssertEqual(editor.mode, .normal)
+    }
+
+    func testVisualCharacterSelectionInCodeBlock() {
+        loadMarkdown("- Code\n  ```rust\n  let value = 1;\n  ```\n- After\n")
+        press("j")
+        let codeID = editor.currentID!
+        press("v")
+        XCTAssertEqual(editor.mode, .visual)
+        press("e") // select "let"
+        press("y")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "let")
+        XCTAssertEqual(editor.mode, .normal)
+
+        press("0")
+        press("v"); press("e") // select "let"
+        press("d")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, " value = 1;")
+        XCTAssertEqual(editor.mode, .normal)
+        press("u")
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = 1;")
+    }
+
+    func testVisualNodeIndentAndOutdent() {
+        loadMarkdown("- A\n- B\n- C\n- D\n")
+        press("j") // B
+        press("V")
+        press("j"); press("j") // B..D
+        pressTab()
+        XCTAssertEqual(editor.mode, .visual)
+        XCTAssertEqual(topLevelTexts, ["A"])
+        XCTAssertEqual(session.document.nodes[0].children.map(\.text), ["B", "C", "D"])
+
+        pressTab(shift: true)
+        XCTAssertEqual(topLevelTexts, ["A", "B", "C", "D"])
+        XCTAssertEqual(editor.mode, .visual)
+
+        pressTab()
+        XCTAssertEqual(topLevelTexts, ["A"])
+        pressEscape()
+        press("u")
+        XCTAssertEqual(topLevelTexts, ["A", "B", "C", "D"])
+
+        // Selecting a parent and its child indents the subtree once (top-level selected node only).
+        loadMarkdown("- A\n- B\n  - B1\n- C\n")
+        press("j") // B
+        press("V"); press("j") // B, B1
+        pressTab()
+        XCTAssertEqual(topLevelTexts, ["A", "C"])
+        XCTAssertEqual(session.document.nodes[0].children.map(\.text), ["B"])
+        XCTAssertEqual(session.document.nodes[0].children[0].children.map(\.text), ["B1"])
     }
 
     func testCheckboxToggle() {
@@ -1328,7 +1418,7 @@ final class EditorKeyTests: XCTestCase {
         press("j")
         let codeID = session.document.nodes[0].children[0].id
         XCTAssertEqual(editor.currentID, codeID)
-        press("v")
+        press("V")
         XCTAssertEqual(editor.mode, .visual)
         XCTAssertTrue(editor.codeRowForTesting(codeID)?.visualSelected == true, "the code block row is highlighted in VISUAL mode")
         press("y")

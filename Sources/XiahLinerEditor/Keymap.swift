@@ -44,7 +44,8 @@ public enum Keymap {
         h("A", "行末から編集", "カーソルがどこにあっても末尾から入力", category: "モード"),
         h("Esc", "NORMAL に戻る / プレフィックスを取消", "INSERT のときは NORMAL へ。検索ハイライトも消す", category: "モード"),
         h("jj", "INSERT モードで NORMAL に戻る", "Esc と同じ。j を 2 回押す Vim の定番マッピング", category: "モード"),
-        h("v", "VISUAL モード（ノード選択）", "j/k で範囲を広げ、d で削除・y でコピー", category: "モード"),
+        h("v", "VISUAL モード（文字選択）", "ノード内の文字を h/l/w/b/e/0/^/$ で選択。y コピー・d 削除・c 変更・Esc 解除", category: "モード"),
+        h("V", "VISUAL モード（ノード選択）", "j/k で範囲を広げ、d 削除・y コピー・Tab/Shift+Tab 字下げ・Esc 解除", category: "モード"),
         h("Cmd+Enter", "チェックボックスを切り替える", "NORMAL / INSERT のどちらでも", category: "モード"),
 
         // 移動
@@ -69,8 +70,8 @@ public enum Keymap {
         h("Enter", "下に新しいノードを作る", "カーソル位置で分割し、INSERT へ", category: "編集"),
         h("o", "下に新しいノードを作る", "NORMAL から。作成後 INSERT へ", category: "編集"),
         h("O", "上に新しいノードを作る", "作成後 INSERT へ", category: "編集"),
-        h("Tab", "字下げ（前の兄弟の子にする）", "INSERT でも有効", category: "編集"),
-        h("Shift+Tab", "字上げ（親の兄弟にする）", "INSERT でも有効", category: "編集"),
+        h("Tab", "字下げ（前の兄弟の子にする）", "INSERT でも有効。V のノード選択中は選択ノードをまとめて字下げ", category: "編集"),
+        h("Shift+Tab", "字上げ（親の兄弟にする）", "INSERT でも有効。V のノード選択中は選択ノードをまとめて字上げ", category: "編集"),
         h("J", "ノードを下に移動", "部分木ごと。Alt+Shift+↓ も同じ", category: "編集"),
         h("K", "ノードを上に移動", "部分木ごと。Alt+Shift+↑ も同じ", category: "編集"),
         h("x", "カーソル位置の文字を削除", "NORMAL モード。コードブロック内でも可（Undo 可）", category: "編集"),
@@ -100,8 +101,9 @@ public enum Keymap {
         h("i / a（コード上）", "コードブロックを編集", "通常のコードはその場で編集（Enter 改行・Tab 4スペース・Shift+Tab 字下げ・Esc / jj で戻る）。NORMAL では h/l/w/b/e/0/^/$ でカーソル移動、ドラッグ選択して Cmd+C 可。file: 参照は読み取り専用", category: "編集"),
 
         // VISUAL
-        h("d", "選択したノードを削除", "VISUAL モード中", category: "VISUAL"),
-        h("y", "選択したノードをコピー", "VISUAL モード中", category: "VISUAL"),
+        h("d", "選択を削除", "v（文字選択）では文字を削除、V（ノード選択）ではノードを削除", category: "VISUAL"),
+        h("y", "選択をコピー", "v（文字選択）では文字列、V（ノード選択）では Markdown をコピー", category: "VISUAL"),
+        h("c", "選択した文字を変更", "文字選択（v）中。削除して INSERT モードへ", category: "VISUAL"),
 
         // 折りたたみ
         h("za", "折りたたみを切り替える", "", category: "折りたたみ", sequence: ["z", "a"]),

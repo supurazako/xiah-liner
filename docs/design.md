@@ -74,7 +74,7 @@ XiahLinerApp (実行ファイル: main.swift)
   - `RawRowView`: `.raw` ノードを等幅・二次色で表示。
 - 表示モード（NORMAL / VISUAL）では `InlineRenderer` がインライン Markdown を装飾済み `NSAttributedString` に変換（画像構文は取り除く）。INSERT 中は生の Markdown を等幅でない素の本文フォントで表示し、`textDidChange` ごとにドキュメントへ反映する。
 - 行の高さは `NSTextView.layoutManager.usedRect` から算出。**空ノードも 1 行分の高さ（`lineHeight` = 22pt）を常に確保**し、他の 1 行ノードと同じ行高になるようにしている（以前は NORMAL で高さ 0 になり潰れて見えた）。画像だけのノードは画像がテキスト行の代わりになるため、空のテキスト行は確保しない。`enterInsert` は行を編集状態に構成した直後に `layoutRows()` を呼び、空ノードのテキストビューを表示状態にしてから first responder にする（以前は最初の 1 文字を入力するまでテキストビューが隠れたままで、空ノードの INSERT では行ハイライトだけが見えてキャレットが表示されなかった）。
-- 現在行は薄いアクセント背景、VISUAL の選択範囲はより濃い背景で示す。
+- 現在行は薄いアクセント背景、`V`（ノード選択）の選択範囲はより濃い背景で示す。`v`（文字選択）の範囲は `RowView.setCharacterSelection(_:)` で行に渡し、`BulletRowView` / `CodeRowView` が `drawCharacterSelection(_:in:)` で `NSLayoutManager.enumerateEnclosingRects` の矩形にアクセント色の背景を描く（テキストビューの下に描くので文字はその上に表示される）。
 - NORMAL モードでは現在行に **ブロックカーソル**（アクセント色の半透明矩形）を描く。位置は `NSTextView.layoutManager` の glyph 矩形から求め、行の `draw(_:)` でテキストの下に描く。空ノードでは本文の先頭に幅 8pt のカーソルを出す。VISUAL / INSERT 中は非表示。
 
 ### 3.2 フォーカスとキーイベント
@@ -82,7 +82,7 @@ XiahLinerApp (実行ファイル: main.swift)
 - NORMAL / VISUAL では `OutlineEditorView` が first responder。`keyDown(with:)` でモーダルキーを処理する。
 - INSERT では現在行の `RowTextView` が first responder。`RowTextView.keyDown` が Return / Shift+Return / Tab / Esc / Cmd+Enter / Cmd+Z / Backspace（先頭）を横取りし、それ以外は `super.keyDown` に渡す（日本語 IME はそのまま動く）。
 - **日本語 IME 変換中（`hasMarkedText()`）の扱い**: `RowTextView` / `CodeTextView` の `keyDown` は、変換中は `Enter`（Return）・`Tab`・`Esc` をすべて `super.keyDown` に渡して IME に処理させる。これにより変換確定の `Enter` でノードが追加されたりコードに改行が入ったりせず、`Tab` で字下げされず、`Esc` はまず変換をキャンセルする。変換が終わった状態で押した `Enter` / `Tab` / `Esc` だけがアウトライナー／コード編集の操作になる。`jj` も変換中は発動しない。
-- プレフィックス（`z` `g` `d` `y` `Ctrl+w`）は `pendingKeys` に保持し、`Keymap.hints(forPrefix:)` の結果をデリゲート経由でステータスバーに表示する（which-key）。未定義キーは `未定義: \`zq\`（? でキー一覧）` と表示するだけ。`z` に続くキーは `za` `zo` `zc` `zM` `zR` `zm` `zr`（折りたたみ）、`zz` `zt` `zb`（現在の行を画面の中央・上端・下端へスクロール）、`zi`（現在のノードにズーム。リーフでもそのノードだけの表示になる）。
+- プレフィックス（`z` `g` `d` `c` `y` `r` `Ctrl+w`）は `pendingKeys` に保持し、`Keymap.hints(forPrefix:)` の結果をデリゲート経由でステータスバーに表示する（which-key）。未定義キーは `未定義: \`zq\`（? でキー一覧）` と表示するだけ。`z` に続くキーは `za` `zo` `zc` `zM` `zR` `zm` `zr`（折りたたみ）、`zz` `zt` `zb`（現在の行を画面の中央・上端・下端へスクロール）、`zi`（現在のノードにズーム。リーフでもそのノードだけの表示になる）。
 - `OutlineEditorView.handlePrompt(kind:text:)` はコマンド / 検索プロンプトの確定を受け取る。`:vsplit` などで別ペインにフォーカスが移った場合は、そのフォーカスを奪い返さない。
 
 ### 3.2.1 NORMAL モードのカーソル位置
@@ -102,6 +102,13 @@ XiahLinerApp (実行ファイル: main.swift)
 ### 3.2.2 INSERT モードを `jj` で抜ける
 
 - `RowTextView.keyDown` が直前のキーが素の `j` だったかを覚えておき、続けてもう一度 `j` が押されたら、キャレット直前の `j` を 1 文字削除し、2 文字目は入力せずに `rowTextViewDidRequestEscape` を呼ぶ。Shift+J や IME 変換中、矢印キーなどを挟んだ場合は発動しない。
+
+### 3.2.3 VISUAL モード（`v` 文字選択 / `V` ノード選択）
+
+- `visualKind` で `.character`（`v`）と `.node`（`V`）を分ける。モード自体はどちらも `.visual`（ステータスバッジは `VISUAL`）。
+- **文字選択（`v`）**: 現在のノード内だけを対象にする。箇条書きは `cursorColumn` / `visualAnchorColumn`（描画後テキストの UTF-16）、コードブロックは `codeCursorColumn` / `visualAnchorCodeColumn`。`h` `l` `w` `b` `e` `0` `^` `$` `G` `gg` でカーソルを動かして範囲を広げる（両端を含む）。`y` は選択範囲の raw Markdown（コードはコード文字列）をクリップボードへコピーし、カーソルを選択開始位置へ移して NORMAL に戻る。`d` / `x` は選択範囲を削除、`c` は削除して同じ位置から INSERT（コードブロックではコード編集）。`Esc` / `v` で解除、`V` でノード選択へ切り替え。箇条書きのコピー・削除は `RenderMapping` で描画位置から raw Markdown の範囲へ変換し、コードブロックの `file:` 参照は読み取り専用。表示は `characterSelectionRange(for:)` が現在行にだけ返し、`updateRowCursors()` 経由で行に反映する。
+- **ノード選択（`V`）**: 従来の `v` の動作。`j` / `k` / `gg` / `G` で可視ノードの範囲を広げ、`d` / `x` で削除、`y` で Markdown コピー、`Esc` / `V` で解除、`v` で文字選択へ切り替え。`Tab` / `Shift+Tab` で選択ノードをまとめて字下げ・字上げする。
+- **まとめて字下げ・字上げ**: `topLevelSelectedNodes(_:)` が選択ノードのうち祖先も選択されているものを除いたトップレベルのノードを選ぶ（親と子を両方選んでも、子は親の部分木として一緒に動く）。字下げでは、各トップレベル選択ノードについて同じ親の中で手前にある未選択の兄弟を探し（連続して選択された兄弟は、その先頭の直前の兄弟）、その兄弟の子の末尾へ移動する。これにより兄弟 B, C, D を選んで Tab すると A の子 `[B, C, D]` になる。字上げは下から上へ処理し、各ノードを親の兄弟として親の直後に挿入して順序を保つ。ズームルートを含む場合は拒否し、変更が 1 件もなければメッセージを出す。Undo スナップショットを 1 回積み、VISUAL（ノード選択）のまま選択を維持して再レイアウトする。
 
 ### 3.3 構造操作と Undo
 
@@ -155,7 +162,7 @@ XiahLinerApp (実行ファイル: main.swift)
 - ズームルートに対する構造操作（ビュー内に兄弟がいないため、そのままでは扱いが壊れるもの）:
   - `o` / `Enter`: 末尾に子ノードを追加。`O`: 先頭に子ノードを追加。INSERT 中にズームルートを編集中に `Enter` を押すと、左側のテキストはルートに残り、右側は新しい先頭の子ノードになる。
   - `p` / `P`: 末尾 / 先頭の子として貼り付け。
-  - `Tab` / `Shift+Tab` / `J` / `K` / `dd` / `dj` / `dk`（VISUAL の `d` を含む）: ビュー外の兄弟に影響してしまうため拒否し、「ズーム中のルートノードは〜できません（- でズームアウト）」と表示する。
+  - `Tab` / `Shift+Tab` / `J` / `K` / `dd` / `dj` / `dk`（VISUAL の `d` とまとめて字下げ・字上げを含む）: ビュー外の兄弟に影響してしまうため拒否し、「ズーム中のルートノードは〜できません（- でズームアウト）」と表示する。
   - INSERT 中の先頭 `Backspace`: ビュー外の前の兄弟と結合してしまうため何もしない。
 - 折りたたみ系（`zM` / `zR` / `zm` / `zr`）はズームルート自身も対象に含める（`zM` でルート 1 行だけになり、`zr` で開いていく）。
 - `revealAndSelectMatch`（検索）は、ズーム範囲外のヒットへ移動するときだけズームをドキュメントルートに戻す。ズームルート自身やその子孫は範囲内として扱う。
@@ -168,7 +175,7 @@ XiahLinerApp (実行ファイル: main.swift)
   - `CodeRowView` の本文は `CodeTextView`（`NSTextView` サブクラス）。INSERT 中は生のコードを等幅フォント・`codeTextColor` で表示し、`insertionPointColor` も `codeTextColor` にして暗い背景でもカーソルが見えるようにする。ハイライトは INSERT を抜けたとき（行の再構築時）に再適用する。
   - `CodeTextView.keyDown` が `Enter`（現在行の先頭空白を引き継いで改行）、`Tab`（4 スペース挿入）、`Shift+Tab`（現在行の先頭空白を最大 4 つ削除）、`Esc` / `jj`（NORMAL へ。`jj` は `RowTextView` と同じく直前の `j` を消して 2 文字目を飲み込む）、`Cmd+Z` / `Cmd+Shift+Z`（Undo / Redo）を処理する。日本語 IME 変換中の `Esc` は IME に渡す。
   - **NORMAL モードでのカーソルと単語移動**: コードブロックにも NORMAL 用のブロックカーソル（`codeCursorColumn`、UTF-16 オフセット）があり、`CodeRowView` が `layoutManager` の glyph 矩形から位置を求めてコード背景の上・テキストの下に半透明のアクセント色で描く。`h` `l`（1 文字）、`w` `b` `e`（単語。改行も空白として扱うので行をまたぐ）、`0` `^` `$`（現在行の行頭・最初の空白以外・行末）が効き、`codePreferredColumn` でノードをまたいだ列を記憶する。`i` / `a` はカーソル上の文字の前 / 後ろ、`I` は現在行の最初の空白以外、`A` は現在行の行末から編集を開始する（`codeCaretOffset(for:in:)`）。INSERT を抜けると、キャレットの直前の文字（最後に入力した文字）にカーソルが乗る。ステータスバーは NORMAL でもコードブロック上では `· 2行 5列` を表示する。
-  - **NORMAL モードでの選択**: `CodeTextView` は NORMAL では `isEditable = false` / `isSelectable = true` / `isEditingMode = false`。クリックすると `rowDidRequestSelectPreservingFocus` でノードだけをカレントにし、フォーカスはテキストビューに残すのでドラッグ選択と `Cmd+C` がそのまま使える。NORMAL 中の非 Command キーは `onNormalKeyDown` → `rowDidRequestForwardNormalKey` で `OutlineEditorView.keyDown` に転送するので、選択中でも `j`/`k`/`v`/`i` などが普通に効く（Command キーは `super.keyDown` に渡して `Cmd+C` / `Cmd+A` をネイティブに処理）。ダブルクリックは `codeTextViewDidDoubleClick` でクリック位置の文字オフセットを求めて編集に入る（`file:` 参照は読み取り専用メッセージ）。VISUAL モードでは `CodeRowView` も `visualSelected` で背景を強調する。
+  - **NORMAL モードでの選択**: `CodeTextView` は NORMAL では `isEditable = false` / `isSelectable = true` / `isEditingMode = false`。クリックすると `rowDidRequestSelectPreservingFocus` でノードだけをカレントにし、フォーカスはテキストビューに残すのでドラッグ選択と `Cmd+C` がそのまま使える。NORMAL 中の非 Command キーは `onNormalKeyDown` → `rowDidRequestForwardNormalKey` で `OutlineEditorView.keyDown` に転送するので、選択中でも `j`/`k`/`v`/`i` などが普通に効く（Command キーは `super.keyDown` に渡して `Cmd+C` / `Cmd+A` をネイティブに処理）。ダブルクリックは `codeTextViewDidDoubleClick` でクリック位置の文字オフセットを求めて編集に入る（`file:` 参照は読み取り専用メッセージ）。`V`（ノード選択）では `CodeRowView` も `visualSelected` で背景を強調し、`v`（文字選択）ではコード内の文字範囲を `drawCharacterSelection` で強調する。
   - 入力のたびに `rowDidRequestCodeTextChange` → `session.mutate` で `codeBlock.content`（と `node.text`）を更新し、行の高さを再計算・自動保存。Undo は他の編集と同じスナップショット方式（INSERT 開始時に 1 つ積み、変更がなければ終了時に捨てる）。
   - ステータスバーの位置表示はコード編集中だけ `· 2行 10列` のように行・列で示す。
   - `file:` 参照のブロックは読み取り専用。`i` / `a` やダブルクリックをすると「ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）」と表示する。
@@ -223,8 +230,8 @@ XiahLinerApp (実行ファイル: main.swift)
 ## 5. テスト
 
 - `XiahLinerCoreTests`（32 件）: Markdown のパース・ラウンドトリップ、生ブロック保持、表（パイプテーブル）のパース・寄せ指定・エスケープ・不正時のフォールバック、ツリー操作、可視ノード（ズームルートを含む）、パス解決、画像 URL 抽出・幅変更、検索、ワークスペース、保存、デバウンス自動保存、ライブ参照スナップショット、ワークスペース状態の保存・読み込み・破損耐性、外部文書の正規形検証（環境変数指定時）。
-- `XiahLinerEditorTests`（89 件）:
-  - `EditorKeyTests`（69 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。日本語 IME 変換中（marked text）の Enter / Tab がノード追加・字下げにならないこと、表ノードの描画高・選択・コピー・削除・Undo、文字サイズ変更時の行高再計算とドキュメント不変、`x` による文字削除（インライン装飾内・絵文字・コードブロック・Undo）、テキストオブジェクト（`diw`/`daw`/`ciw`/`caw`/`yiw`・引用符・入れ子括弧・コードブロック）、`r` 置換も検証。移動・折りたたみ・zm/zr・`zi` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・`zz`/`zt`/`zb` のスクロール位置（短い文書でも最終行を最上部にできること）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
+- `XiahLinerEditorTests`（92 件）:
+  - `EditorKeyTests`（72 件）: オフスクリーンの `NSWindow` にエディタを載せ、実際の `NSEvent` を first responder に送ってキー操作を検証。日本語 IME 変換中（marked text）の Enter / Tab がノード追加・字下げにならないこと、表ノードの描画高・選択・コピー・削除・Undo、文字サイズ変更時の行高再計算とドキュメント不変、`x` による文字削除（インライン装飾内・絵文字・コードブロック・Undo）、テキストオブジェクト（`diw`/`daw`/`ciw`/`caw`/`yiw`・引用符・入れ子括弧・コードブロック）、`r` 置換、`v` の文字選択（コピー・削除・変更・コードブロック・`V` との切替）、`V` のノード選択とまとめて字下げ・字上げ・Undo も検証。移動・折りたたみ・zm/zr・`zi` ズーム（ルート自身の表示、リーフのズーム、ネスト、ズームルート上の操作制限）・`zz`/`zt`/`zb` のスクロール位置（短い文書でも最終行を最上部にできること）・字下げ・移動・INSERT 入力（空ノードのキャレット表示・空ノードの行高を含む）・分割・結合・`jj`・Undo/Redo・yank/paste/delete・VISUAL・チェックボックス・`:cd` ズーム・`:e`/`:vsplit`・`:touch`/`:mkdir`（作成・既存・検証エラー）・`gt`/`gT` と `:tabnew`/`:tabclose` のデリゲート・`:sidebar`・検索・画像 URL / スクショ貼り付け・画像リサイズ・ライブ参照の追従・行高・NORMAL カーソル（`h`/`l`/`w`/`b`/`e`/`0`/`^`/`$`、`H`/`L` の木移動、列記憶、Markdown 構文をまたぐ `i`/`a`/`I`/`A`、位置表示）・コードブロック編集（INSERT 編集、`jj`、Enter の自動インデント、Tab / Shift+Tab、Undo/Redo、ダブルクリック位置、`file:` 参照の読み取り専用、コピーボタン、NORMAL でのテキスト選択とキー転送、VISUAL モードのハイライトとコピー、コードブロック内のカーソルと単語移動 `w`/`b`/`e`/`0`/`^`/`$`・行をまたぐ移動・カーソル基準の `i`/`a`/`I`/`A`）。
   - `ThemeTests`（1 件）: 文字サイズの段階移動・クランプ・リセットと、本文／コード／表フォント・行高の連動。
   - `LightboxTests`（8 件）: モーダルビューアがタイトルバー/❌ボタンなしで開くこと、クリック・Esc・Return・Space で閉じること、フォーカス復元、ポインタ基準ズームとクランプ、ドラッグで閉じずにパンできること、`+`/`-`/`0`、パネル再利用。
   - `InlineRendererTests`（7 件）: 描画テキストと raw Markdown のオフセット対応（太字・斜体・取り消し線・コード・リンク・画像埋め込み）。

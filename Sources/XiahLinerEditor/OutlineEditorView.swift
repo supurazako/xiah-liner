@@ -60,7 +60,16 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     public private(set) var pendingKeys: String?
     public private(set) var searchQuery: String?
 
+    private enum VisualKind {
+        case character
+        case node
+    }
+
     private var visualAnchorID: UUID?
+    private var visualKind: VisualKind = .node
+    /// Characterwise visual (`v`) anchor columns, in rendered text / code text offsets.
+    private var visualAnchorColumn: Int = 0
+    private var visualAnchorCodeColumn: Int = 0
     private var searchMatches: [UUID] = []
 
     private let scrollView = NSScrollView()
@@ -511,7 +520,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     }
 
     private func applyVisualSelection() {
-        guard mode == .visual, let anchor = visualAnchorID, let current = currentID else {
+        guard mode == .visual, visualKind == .node, let anchor = visualAnchorID, let current = currentID else {
             for row in orderedRows { row.setVisualSelected(false) }
             return
         }
@@ -642,8 +651,14 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             return
         }
 
-        // Tab / Shift+Tab in NORMAL mode.
-        if event.keyCode == 48, pendingKeys == nil, mode != .visual {
+        // Tab / Shift+Tab in NORMAL mode and nodewise VISUAL mode (V).
+        if event.keyCode == 48, pendingKeys == nil {
+            if mode == .visual {
+                if visualKind == .node {
+                    indentVisualSelection(shift: mods.contains(.shift))
+                }
+                return
+            }
             let changed = mods.contains(.shift) ? outdentCurrent() : indentCurrent()
             if changed {
                 reloadRows()
@@ -746,7 +761,9 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         case "x":
             deleteCharacterAtCursor()
         case "v":
-            beginVisual()
+            beginVisual(kind: .character)
+        case "V":
+            beginVisual(kind: .node)
         case "-":
             zoomOut()
         default:
@@ -755,6 +772,15 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     }
 
     private func handleVisual(key: String) {
+        switch visualKind {
+        case .node:
+            handleNodeVisual(key: key)
+        case .character:
+            handleCharacterVisual(key: key)
+        }
+    }
+
+    private func handleNodeVisual(key: String) {
         switch key {
         case "j":
             moveCurrent(by: 1)
@@ -764,7 +790,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             moveCurrentToEdge(first: false)
         case "g":
             setPendingKeys("g")
-        case "d":
+        case "d", "x":
             let ids = visualSelectedIDs()
             cancelVisual(silent: true)
             deleteNodes(ids)
@@ -772,8 +798,47 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             let ids = visualSelectedIDs()
             yankNodes(ids)
             cancelVisual(silent: true)
+        case "V":
+            cancelVisual()
+        case "v":
+            beginVisual(kind: .character)
+        default:
+            unknownKey(key)
+        }
+    }
+
+    private func handleCharacterVisual(key: String) {
+        switch key {
+        case "h":
+            moveCursorHorizontally(by: -1)
+        case "l":
+            moveCursorHorizontally(by: 1)
+        case "w":
+            moveCursorByWord(.nextWordStart)
+        case "b":
+            moveCursorByWord(.prevWordStart)
+        case "e":
+            moveCursorByWord(.wordEnd)
+        case "0":
+            moveCursorToEdge(.start)
+        case "^":
+            moveCursorToEdge(.firstNonBlank)
+        case "$", "G":
+            moveCursorToEdge(.end)
+        case "g":
+            setPendingKeys("g")
+        case "y":
+            yankCharacterSelection()
+        case "d", "x":
+            deleteCharacterSelection(change: false)
+        case "c":
+            deleteCharacterSelection(change: true)
         case "v":
             cancelVisual()
+        case "V":
+            beginVisual(kind: .node)
+        case "j", "k":
+            showMessage("文字選択中は h/l/w/b/e/0/^/$ で移動（ノード選択は V）")
         default:
             unknownKey(key)
         }
@@ -784,7 +849,13 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         switch prefix {
         case "g":
             setPendingKeys(nil)
-            if key == "g" {
+            if mode == .visual, visualKind == .character {
+                if key == "g" {
+                    moveCursorToEdge(.start)
+                } else {
+                    unknownKey("g \(key)")
+                }
+            } else if key == "g" {
                 moveCurrentToEdge(first: true)
             } else if key == "t" {
                 delegate?.editor(self, didRequestSwitchTab: 1)
@@ -945,11 +1016,33 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         for row in orderedRows {
             if let bullet = row as? BulletRowView {
                 bullet.setCursorColumn(row.nodeID == currentID && mode == .normal ? cursorColumn : nil)
+                bullet.setCharacterSelection(characterSelectionRange(for: row.nodeID))
             } else if let codeRow = row as? CodeRowView {
                 codeRow.setCodeCursorColumn(row.nodeID == currentID && mode == .normal ? codeCursorColumn : nil)
+                codeRow.setCharacterSelection(characterSelectionRange(for: row.nodeID))
             }
         }
         notifyPosition()
+    }
+
+    /// Inclusive rendered/code range selected in characterwise visual (`v`) for the current node.
+    private func characterSelectionRange(for nodeID: UUID) -> NSRange? {
+        guard mode == .visual, visualKind == .character, nodeID == currentID else { return nil }
+        guard let node = session.document.node(id: nodeID) else { return nil }
+        if case .codeBlock(let block) = node.kind {
+            let length = (block.content as NSString).length
+            guard length > 0 else { return nil }
+            let a = min(max(visualAnchorCodeColumn, 0), length - 1)
+            let b = min(max(codeCursorColumn, 0), length - 1)
+            return NSRange(location: min(a, b), length: abs(a - b) + 1)
+        }
+        guard node.isBullet else { return nil }
+        let mapping = InlineRenderer.renderMapping(node.text)
+        let length = mapping.renderedLength
+        guard length > 0 else { return nil }
+        let a = min(max(visualAnchorColumn, 0), length - 1)
+        let b = min(max(cursorColumn, 0), length - 1)
+        return NSRange(location: min(a, b), length: abs(a - b) + 1)
     }
 
     private func isWordUnit(_ unit: unichar) -> Bool {
@@ -2396,20 +2489,55 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
 
     // MARK: - VISUAL mode
 
-    private func beginVisual() {
-        guard let id = currentID else { return }
-        mode = .visual
-        visualAnchorID = id
-        setPendingKeys(nil)
-        delegate?.editor(self, didChangeMode: mode)
-        applyVisualSelection()
-        updateRowCursors()
-        showMessage("VISUAL: j/k で範囲選択、d で削除、y でコピー、Esc で解除")
+    /// `v`: characterwise visual inside the current node. `V`: nodewise visual (multiple nodes).
+    private func beginVisual(kind: VisualKind) {
+        guard let id = currentID, let node = session.document.node(id: id) else { return }
+        switch kind {
+        case .node:
+            mode = .visual
+            visualKind = .node
+            visualAnchorID = id
+            setPendingKeys(nil)
+            delegate?.editor(self, didChangeMode: mode)
+            applyVisualSelection()
+            updateRowCursors()
+            showMessage("VISUAL (ノード): j/k で範囲、d 削除、y コピー、Tab/Shift+Tab 字下げ、Esc 解除")
+        case .character:
+            if node.isBullet {
+                let mapping = InlineRenderer.renderMapping(node.text)
+                guard mapping.renderedLength > 0 else {
+                    showMessage("選択できる文字がありません")
+                    return
+                }
+                cursorColumn = min(max(cursorColumn, 0), mapping.renderedLength - 1)
+                visualAnchorColumn = cursorColumn
+            } else if case .codeBlock(let block) = node.kind {
+                let length = (block.content as NSString).length
+                guard length > 0 else {
+                    showMessage("選択できる文字がありません")
+                    return
+                }
+                codeCursorColumn = min(max(codeCursorColumn, 0), length - 1)
+                visualAnchorCodeColumn = codeCursorColumn
+            } else {
+                showMessage("文字選択できるノードではありません")
+                return
+            }
+            mode = .visual
+            visualKind = .character
+            visualAnchorID = id
+            setPendingKeys(nil)
+            delegate?.editor(self, didChangeMode: mode)
+            applyVisualSelection()
+            updateRowCursors()
+            showMessage("VISUAL (文字): h/l/w/b/e で範囲、y コピー、d 削除、c 変更、Esc 解除")
+        }
     }
 
     private func cancelVisual(silent: Bool = false) {
         mode = .normal
         visualAnchorID = nil
+        visualKind = .node
         setPendingKeys(nil)
         delegate?.editor(self, didChangeMode: mode)
         applyVisualSelection()
@@ -2422,6 +2550,222 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         let ids = visibleNodes.map(\.id)
         guard let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: current) else { return [] }
         return Array(ids[min(a, b)...max(a, b)])
+    }
+
+    private func yankCharacterSelection() {
+        guard let id = currentID, let node = session.document.node(id: id),
+              let renderedRange = characterSelectionRange(for: id) else { return }
+        if case .codeBlock(let block) = node.kind {
+            let ns = block.content as NSString
+            let range = NSRange(location: renderedRange.location, length: min(renderedRange.length, ns.length - renderedRange.location))
+            guard range.length > 0, NSMaxRange(range) <= ns.length else { return }
+            let text = ns.substring(with: range)
+            copyToClipboard(text)
+            codeCursorColumn = range.location
+            codePreferredColumn = codeCursorColumn
+            cancelVisual(silent: true)
+            showMessage("\(text.count) 文字をコピーしました")
+            return
+        }
+        guard node.isBullet else { return }
+        let mapping = InlineRenderer.renderMapping(node.text)
+        let lower = renderedRange.location
+        let upper = NSMaxRange(renderedRange) - 1
+        let rawStart = mapping.rawStart(forRenderedOffset: lower)
+        let rawEnd = mapping.rawEnd(forRenderedOffset: upper)
+        let ns = node.text as NSString
+        guard rawEnd > rawStart, NSMaxRange(NSRange(location: rawStart, length: rawEnd - rawStart)) <= ns.length else { return }
+        let text = ns.substring(with: NSRange(location: rawStart, length: rawEnd - rawStart))
+        copyToClipboard(text)
+        cursorColumn = lower
+        preferredColumn = lower
+        cancelVisual(silent: true)
+        showMessage("\(text.count) 文字をコピーしました")
+    }
+
+    private func deleteCharacterSelection(change: Bool) {
+        guard let id = currentID, let node = session.document.node(id: id),
+              let renderedRange = characterSelectionRange(for: id) else { return }
+
+        if case .codeBlock(let block) = node.kind {
+            guard block.filePath == nil else {
+                showMessage("ファイル参照のコードブロックは読み取り専用です（↗ から外部エディタで編集）")
+                return
+            }
+            let ns = block.content as NSString
+            let start = renderedRange.location
+            let end = min(NSMaxRange(renderedRange), ns.length)
+            guard end > start else { return }
+            let newContent = ns.replacingCharacters(in: NSRange(location: start, length: end - start), with: "")
+            pushUndoSnapshot()
+            var document = session.document
+            document.update(id: id) { node in
+                guard case .codeBlock(var block) = node.kind else { return }
+                block.content = newContent
+                node.kind = .codeBlock(block)
+                node.text = newContent
+            }
+            session.setDocument(document)
+            codeCursorColumn = start
+            codePreferredColumn = start
+            mode = .normal
+            visualAnchorID = nil
+            visualKind = .node
+            setPendingKeys(nil)
+            delegate?.editor(self, didChangeMode: mode)
+            reloadRows()
+            if change {
+                enterCodeEditing(caret: .index(start), pushUndo: false)
+            } else {
+                scrollCurrentToVisible()
+                focus()
+                showMessage("選択した文字を削除しました")
+            }
+            return
+        }
+
+        guard node.isBullet else { return }
+        let mapping = InlineRenderer.renderMapping(node.text)
+        let lower = renderedRange.location
+        let upper = NSMaxRange(renderedRange) - 1
+        let rawStart = mapping.rawStart(forRenderedOffset: lower)
+        let rawEnd = mapping.rawEnd(forRenderedOffset: upper)
+        let ns = node.text as NSString
+        guard rawEnd > rawStart, NSMaxRange(NSRange(location: rawStart, length: rawEnd - rawStart)) <= ns.length else { return }
+        let newText = ns.replacingCharacters(in: NSRange(location: rawStart, length: rawEnd - rawStart), with: "")
+        pushUndoSnapshot()
+        var document = session.document
+        document.update(id: id) { $0.text = newText }
+        session.setDocument(document)
+        let newMapping = InlineRenderer.renderMapping(newText)
+        preferredColumn = newMapping.renderedOffset(forRawOffset: rawStart)
+        cursorColumn = preferredColumn
+        mode = .normal
+        visualAnchorID = nil
+        visualKind = .node
+        setPendingKeys(nil)
+        delegate?.editor(self, didChangeMode: mode)
+        reloadRows()
+        if change {
+            enterInsert(caret: .index(rawStart), pushUndo: false)
+        } else {
+            scrollCurrentToVisible()
+            focus()
+            showMessage("選択した文字を削除しました")
+        }
+    }
+
+    // MARK: - VISUAL nodewise indent
+
+    private func indentVisualSelection(shift: Bool) {
+        if shift {
+            outdentSelectedNodes()
+        } else {
+            indentSelectedNodes()
+        }
+    }
+
+    /// Selected nodes whose ancestors are not also selected (the top-level nodes of the selection).
+    private func topLevelSelectedNodes(_ ids: [UUID]) -> [(id: UUID, path: [Int])] {
+        let selected = Set(ids)
+        let document = session.document
+        var result: [(UUID, [Int])] = []
+        for id in ids {
+            guard let path = document.indexPath(of: id) else { continue }
+            var hasSelectedAncestor = false
+            if path.count > 1 {
+                for length in 1..<path.count {
+                    if let ancestor = document.node(at: Array(path.prefix(length))), selected.contains(ancestor.id) {
+                        hasSelectedAncestor = true
+                        break
+                    }
+                }
+            }
+            if !hasSelectedAncestor { result.append((id, path)) }
+        }
+        return result
+    }
+
+    private func indentSelectedNodes() {
+        let selectedIDs = visualSelectedIDs()
+        let top = topLevelSelectedNodes(selectedIDs)
+        guard !top.isEmpty else { return }
+        if let zoom = zoomNodeID, top.contains(where: { $0.id == zoom }) {
+            showMessage("ズーム中のルートノードは字下げできません（- でズームアウト）")
+            return
+        }
+        let selected = Set(selectedIDs)
+        let original = session.document
+        var targets: [(id: UUID, parentID: UUID)] = []
+        for (id, path) in top {
+            guard let index = path.last else { continue }
+            let parentPath = Array(path.dropLast())
+            var previousIndex = index - 1
+            while previousIndex >= 0 {
+                if let sibling = original.node(at: parentPath + [previousIndex]), !selected.contains(sibling.id) {
+                    break
+                }
+                previousIndex -= 1
+            }
+            guard previousIndex >= 0, let previous = original.node(at: parentPath + [previousIndex]) else { continue }
+            targets.append((id, previous.id))
+        }
+        guard !targets.isEmpty else {
+            showMessage("字下げできません（前の兄弟がありません）")
+            return
+        }
+        var document = session.document
+        var moved = 0
+        for (id, parentID) in targets {
+            guard let path = document.indexPath(of: id), let parentPath = document.indexPath(of: parentID) else { continue }
+            let childCount = document.node(at: parentPath)?.children.count ?? 0
+            guard let node = document.remove(at: path) else { continue }
+            document.insert(node, at: parentPath + [childCount])
+            document.update(id: parentID) { $0.isFolded = false }
+            moved += 1
+        }
+        guard moved > 0 else { return }
+        pushUndoSnapshot()
+        session.setDocument(document)
+        reloadRows()
+        applyVisualSelection()
+        updateRowCursors()
+        scrollCurrentToVisible()
+        focus()
+        showMessage("\(moved) ノードを字下げしました")
+    }
+
+    private func outdentSelectedNodes() {
+        let selectedIDs = visualSelectedIDs()
+        let top = topLevelSelectedNodes(selectedIDs)
+        guard !top.isEmpty else { return }
+        if let zoom = zoomNodeID, top.contains(where: { $0.id == zoom }) {
+            showMessage("ズーム中のルートノードは字上げできません（- でズームアウト）")
+            return
+        }
+        var document = session.document
+        var moved = 0
+        for (id, _) in top.reversed() {
+            guard let path = document.indexPath(of: id), path.count >= 2 else { continue }
+            let parentPath = Array(path.dropLast())
+            guard let parentIndex = parentPath.last else { continue }
+            let grandParentPath = Array(parentPath.dropLast())
+            guard let node = document.remove(at: path) else { continue }
+            document.insert(node, at: grandParentPath + [parentIndex + 1])
+            moved += 1
+        }
+        guard moved > 0 else {
+            showMessage("字上げできません（これ以上は上げられません）")
+            return
+        }
+        pushUndoSnapshot()
+        session.setDocument(document)
+        reloadRows()
+        applyVisualSelection()
+        updateRowCursors()
+        scrollCurrentToVisible()
+        focus()
+        showMessage("\(moved) ノードを字上げしました")
     }
 
     // MARK: - Zoom & FS paths
