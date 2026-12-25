@@ -114,7 +114,10 @@ public enum Keymap {
 
         // ズーム・パス
         h(":cd <path>", "ノードにズームイン", "例: :cd /work/article/主張  （Tab で補完）", category: "ズーム・パス"),
-        h("zz", "現在のノードにズーム", "このノード以下だけを表示。戻るには - または :cd ..", category: "ズーム・パス", sequence: ["z", "z"]),
+        h("zz", "現在の行を画面の中央に表示", "スクロール位置だけを移動（ズームは zi）", category: "ズーム・パス", sequence: ["z", "z"]),
+        h("zt", "現在の行を画面上端に表示", "", category: "ズーム・パス", sequence: ["z", "t"]),
+        h("zb", "現在の行を画面下端に表示", "", category: "ズーム・パス", sequence: ["z", "b"]),
+        h("zi", "現在のノードにズーム", "このノード以下だけを表示。戻るには - または :cd ..", category: "ズーム・パス", sequence: ["z", "i"]),
         h("-", "親へズームアウト", "1 段上の階層へ", category: "ズーム・パス"),
         h(":pwd", "現在のパスを表示", "パンくずと同じ", category: "ズーム・パス"),
         h(":e <path>", "ドキュメント / ノードを開く", "例: :e /work/article/結論", category: "ズーム・パス"),

@@ -297,7 +297,7 @@ final class EditorKeyTests: XCTestCase {
     func testFoldingKeysAndWhichKeyHints() {
         press("z")
         XCTAssertEqual(editor.pendingKeys, "z")
-        XCTAssertEqual(delegate.pendingHints.last?.map(\.keys), ["a", "o", "c", "M", "R", "m", "r", "z"])
+        XCTAssertEqual(delegate.pendingHints.last?.map(\.keys), ["a", "o", "c", "M", "R", "m", "r", "z", "t", "b", "i"])
         pressEscape()
         XCTAssertNil(editor.pendingKeys)
 
@@ -584,7 +584,7 @@ final class EditorKeyTests: XCTestCase {
 
         // Inside a zoom, dd also stays in the zoomed view and picks the next neighbour.
         loadMarkdown("- A\n  - A1\n    - A1a\n  - A2\n- B\n")
-        press("z"); press("z") // zoom into A
+        press("z"); press("i") // zoom into A
         XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["A", "A1", "A1a", "A2"])
         press("j"); press("j") // A1a
         XCTAssertEqual(currentText, "A1a")
@@ -669,12 +669,12 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(currentText, "B1")
     }
 
-    func testZZZoomsIntoCurrentNodeAndMinusReturns() {
+    func testZIZoomsIntoCurrentNodeAndMinusReturns() {
         // Cursor starts on A (has children A1, A2).
         press("z")
         XCTAssertEqual(editor.pendingKeys, "z")
-        XCTAssertEqual(delegate.pendingHints.last?.map(\.keys), ["a", "o", "c", "M", "R", "m", "r", "z"])
-        press("z")
+        XCTAssertEqual(delegate.pendingHints.last?.map(\.keys), ["a", "o", "c", "M", "R", "m", "r", "z", "t", "b", "i"])
+        press("i")
         XCTAssertNil(editor.pendingKeys)
         XCTAssertEqual(editor.zoomNodeID, session.document.nodes[0].id)
         XCTAssertEqual(editor.pathString, "/doc/A")
@@ -682,15 +682,15 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(currentText, "A", "the zoomed node itself is the current node")
         XCTAssertEqual(delegate.lastMessage, "pwd: /doc/A")
 
-        // zz on the zoom root does not zoom deeper; it just says so.
-        press("z"); press("z")
+        // zi on the zoom root does not zoom deeper; it just says so.
+        press("z"); press("i")
         XCTAssertEqual(editor.pathString, "/doc/A")
         XCTAssertTrue(delegate.lastMessage.contains("すでにこのノードにズーム"), delegate.lastMessage)
 
-        // Move to A1 and press zz: nested zoom keeps A1 at the top with its child A1a.
+        // Move to A1 and press zi: nested zoom keeps A1 at the top with its child A1a.
         press("j")
         XCTAssertEqual(currentText, "A1")
-        press("z"); press("z")
+        press("z"); press("i")
         XCTAssertEqual(editor.pathString, "/doc/A/A1")
         XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["A1", "A1a"])
         XCTAssertEqual(currentText, "A1")
@@ -704,12 +704,12 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertNil(editor.zoomNodeID)
         XCTAssertEqual(currentText, "A")
 
-        // zz on a leaf zooms into the leaf itself (no children needed).
+        // zi on a leaf zooms into the leaf itself (no children needed).
         press("G") // C
         press("{") // B
         press("L") // B1
         XCTAssertEqual(currentText, "B1")
-        press("z"); press("z")
+        press("z"); press("i")
         XCTAssertEqual(editor.zoomNodeID, session.document.nodes[1].children[0].id)
         XCTAssertEqual(editor.pathString, "/doc/B/B1")
         XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["B1"])
@@ -725,7 +725,7 @@ final class EditorKeyTests: XCTestCase {
     }
 
     func testZoomRootOperations() {
-        press("z"); press("z") // zoom into A
+        press("z"); press("i") // zoom into A
         XCTAssertEqual(editor.pathString, "/doc/A")
         let aID = session.document.nodes[0].id
 
@@ -734,7 +734,7 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertNil(editor.zoomNodeID)
         XCTAssertEqual(currentText, "A")
 
-        press("z"); press("z") // zoom into A again
+        press("z"); press("i") // zoom into A again
         XCTAssertEqual(editor.zoomNodeID, aID)
 
         // Tab / Shift+Tab / J / K / dd are refused on the zoom root with a message.
@@ -782,7 +782,7 @@ final class EditorKeyTests: XCTestCase {
 
         // Enter while editing the zoom root keeps the left text on the root and moves the right
         // part into a new first child.
-        press("z"); press("z") // zoom into A
+        press("z"); press("i") // zoom into A
         press("A") // append at the end of "A"
         type("!")
         pressReturn()
@@ -1810,6 +1810,30 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(editor.mode, .normal)
         press("u")
         XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let x = 1;")
+    }
+
+    func testZZCentersCurrentRowAndZTZBScrollToEdges() {
+        let lines = (1...80).map { "- node \($0)" }.joined(separator: "\n") + "\n"
+        loadMarkdown(lines)
+        for _ in 0..<40 { press("j") }
+        let id = editor.currentID!
+        let row = editor.rowFrameForTesting(id)
+        let visibleHeight = editor.visibleHeightForTesting
+        XCTAssertGreaterThan(visibleHeight, 100)
+
+        press("z"); press("z")
+        XCTAssertEqual(row.midY - editor.scrollOffsetForTesting, visibleHeight / 2, accuracy: 2.0)
+        XCTAssertEqual(editor.currentID, id)
+        XCTAssertNil(editor.zoomNodeID, "zz must not zoom")
+
+        press("z"); press("t")
+        XCTAssertEqual(row.minY - editor.scrollOffsetForTesting, 0, accuracy: 2.0)
+
+        press("z"); press("b")
+        XCTAssertEqual(row.maxY - editor.scrollOffsetForTesting, visibleHeight, accuracy: 2.0)
+
+        press("z"); press("i")
+        XCTAssertEqual(editor.zoomNodeID, id)
     }
 
     func testTextObjectsWordOperationsOnBullet() {

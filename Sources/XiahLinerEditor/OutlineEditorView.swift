@@ -330,6 +330,15 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         rowFor(nodeID)?.frame.height ?? 0
     }
 
+    /// Frame of the visible row for `nodeID` in canvas coordinates (used by scroll tests).
+    func rowFrameForTesting(_ nodeID: UUID) -> NSRect {
+        rowFor(nodeID)?.frame ?? .zero
+    }
+
+    /// Vertical scroll offset and visible height of the outline scroll view (used by scroll tests).
+    var scrollOffsetForTesting: CGFloat { scrollView.contentView.bounds.origin.y }
+    var visibleHeightForTesting: CGFloat { scrollView.contentView.bounds.height }
+
     /// Titles of the rows currently shown in the view (used by tests).
     var visibleNodeTitlesForTesting: [String] {
         visibleNodes.map { $0.node.isBullet ? $0.node.text : $0.node.displayTitle }
@@ -452,6 +461,32 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     private func scrollCurrentToVisible() {
         guard let row = rowFor(currentID) else { return }
         canvas.scrollToVisible(row.frame.insetBy(dx: 0, dy: -10))
+    }
+
+    private enum ScrollPosition {
+        case top, center, bottom
+    }
+
+    /// `zz` / `zt` / `zb`: move the viewport so the current row sits at the center, top, or bottom.
+    private func scrollCurrentTo(_ position: ScrollPosition) {
+        guard let row = rowFor(currentID) else { return }
+        let clipView = scrollView.contentView
+        let visibleHeight = clipView.bounds.height > 0 ? clipView.bounds.height : scrollView.contentSize.height
+        guard visibleHeight > 0 else { return }
+        let maxY = max(0, canvas.frame.height - visibleHeight)
+        let targetY: CGFloat
+        switch position {
+        case .top:
+            targetY = row.frame.minY
+        case .center:
+            targetY = row.frame.midY - visibleHeight / 2
+        case .bottom:
+            targetY = row.frame.maxY - visibleHeight
+        }
+        var origin = clipView.bounds.origin
+        origin.y = min(max(targetY, 0), maxY)
+        clipView.scroll(to: origin)
+        scrollView.reflectScrolledClipView(clipView)
     }
 
     private func setCurrent(_ id: UUID?, scroll: Bool = true) {
@@ -766,6 +801,12 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             case "r":
                 unfoldOneLevel()
             case "z":
+                scrollCurrentTo(.center)
+            case "t":
+                scrollCurrentTo(.top)
+            case "b":
+                scrollCurrentTo(.bottom)
+            case "i":
                 zoomToCurrentNode()
             default:
                 unknownKey("z \(key)")
@@ -2452,7 +2493,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         showMessage("pwd: \(pathString)")
     }
 
-    /// `zz`: zoom into the current node (the same as `:cd` with the current node's path).
+    /// `zi`: zoom into the current node (the same as `:cd` with the current node's path).
     private func zoomToCurrentNode() {
         guard let id = currentID, session.document.node(id: id) != nil else { return }
         if zoomNodeID == id {

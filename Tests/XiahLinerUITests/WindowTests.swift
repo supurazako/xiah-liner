@@ -209,9 +209,10 @@ final class WindowTests: XCTestCase {
         press("z")
         XCTAssertTrue(status.isWhichKeyVisibleForTesting)
         XCTAssertTrue(status.whichKeyTextForTesting.first?.contains("「z」に続けて押せるキー") ?? false, "\(status.whichKeyTextForTesting)")
-        XCTAssertEqual(status.whichKeyTextForTesting.count, 9) // header + 8 hints (including zz)
+        XCTAssertEqual(status.whichKeyTextForTesting.count, 12) // header + 11 hints
         XCTAssertTrue(status.whichKeyTextForTesting.contains { $0.hasPrefix("a | 折りたたみを切り替える") }, "\(status.whichKeyTextForTesting)")
-        XCTAssertTrue(status.whichKeyTextForTesting.contains { $0.hasPrefix("z | 現在のノードにズーム") }, "\(status.whichKeyTextForTesting)")
+        XCTAssertTrue(status.whichKeyTextForTesting.contains { $0.hasPrefix("z | 現在の行を画面の中央に表示") }, "\(status.whichKeyTextForTesting)")
+        XCTAssertTrue(status.whichKeyTextForTesting.contains { $0.hasPrefix("i | 現在のノードにズーム") }, "\(status.whichKeyTextForTesting)")
         pressEscape()
         XCTAssertFalse(status.isWhichKeyVisibleForTesting)
         XCTAssertNil(editor.pendingKeys)
@@ -930,9 +931,9 @@ final class WindowTests: XCTestCase {
         press("g")
         pump(0.2)
 
-        // Zoom into the first node with zz: the zoomed node stays as the root row at the top.
+        // Zoom into the first node with zi: the zoomed node stays as the root row at the top.
         press("z")
-        press("z")
+        press("i")
         pump(0.2)
         snapshot("zoom")
         press("-")
