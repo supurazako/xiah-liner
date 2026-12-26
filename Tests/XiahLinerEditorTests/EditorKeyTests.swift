@@ -1246,15 +1246,15 @@ final class EditorKeyTests: XCTestCase {
         press("A") // edit the code block at the end of the line
         XCTAssertEqual(editor.mode, .insert)
         guard let codeView = activeCodeTextView else { return XCTFail("the code text view should take focus in INSERT mode") }
-        XCTAssertEqual(codeView.string, "let a = 1")
-        XCTAssertEqual(codeView.selectedRange().location, 9)
-        XCTAssertTrue(editor.positionText.contains("1行 10列"), editor.positionText)
+        XCTAssertEqual(codeView.string, "```swift\nlet a = 1\n```")
+        XCTAssertEqual(codeView.selectedRange().location, 18)
+        XCTAssertTrue(editor.positionText.contains("2行 10列"), editor.positionText)
 
         typeCode(" // comment")
         press("\r", keyCode: 36) // newline inside the code block
         typeCode("let b = 2")
         XCTAssertEqual(editor.mode, .insert, "Enter inside a code block must not create an outline node")
-        XCTAssertTrue(editor.positionText.contains("2行 10列"), editor.positionText)
+        XCTAssertTrue(editor.positionText.contains("3行 10列"), editor.positionText)
         XCTAssertEqual(session.document.nodes[0].children.count, 1)
 
         press("\u{1b}", keyCode: 53) // Esc -> NORMAL
@@ -1306,7 +1306,7 @@ final class EditorKeyTests: XCTestCase {
         editor.rowDidRequestEnterInsert(codeID, caretIndex: 4) // after "let "
         XCTAssertEqual(editor.mode, .insert)
         guard let codeView = activeCodeTextView else { return XCTFail("no code text view") }
-        XCTAssertEqual(codeView.selectedRange().location, 4)
+        XCTAssertEqual(codeView.selectedRange().location, 13)
         typeCode("old")
         press("\u{1b}", keyCode: 53)
         XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let oldvalue = 1")
@@ -1376,7 +1376,7 @@ final class EditorKeyTests: XCTestCase {
 
         press("j", keyCode: 38)
         XCTAssertEqual(editor.mode, .insert, "a single j stays in code editing")
-        XCTAssertEqual(activeCodeTextView?.string, "let a = 1j")
+        XCTAssertEqual(activeCodeTextView?.string, "```swift\nlet a = 1j\n```")
         press("j", keyCode: 38)
         XCTAssertEqual(editor.mode, .normal, "jj leaves code editing")
         XCTAssertTrue(window.firstResponder === editor)
@@ -1416,7 +1416,7 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(editor.currentID, codeID)
         press("i")
         XCTAssertEqual(editor.mode, .insert)
-        XCTAssertEqual(activeCodeTextView?.selectedRange().location, 0)
+        XCTAssertEqual(activeCodeTextView?.selectedRange().location, 9)
     }
 
     func testCodeTextDoubleClickEntersEditingAtClickedOffset() {
@@ -1440,7 +1440,7 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(editor.mode, .insert)
         XCTAssertEqual(editor.currentID, codeID)
         guard let codeView = activeCodeTextView else { return XCTFail("double-click should focus the code text view") }
-        XCTAssertEqual(codeView.selectedRange().location, 0)
+        XCTAssertEqual(codeView.selectedRange().location, 9)
         typeCode("old")
         press("\u{1b}", keyCode: 53)
         XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "oldlet value = 1")
@@ -1506,7 +1506,7 @@ final class EditorKeyTests: XCTestCase {
         // i inserts before the character under the code cursor.
         press("i")
         XCTAssertEqual(editor.mode, .insert)
-        XCTAssertEqual(activeCodeTextView?.selectedRange().location, 14)
+        XCTAssertEqual(activeCodeTextView?.selectedRange().location, 23)
         typeCode("X")
         press("\u{1b}", keyCode: 53)
         XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let value = 1\nXprint(value)")
@@ -1609,6 +1609,64 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(currentText, "次")
         press("u")
         XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "表: 項目 / Basic / Tab5", "次"])
+    }
+
+    func testEscFromMiddleOfListAndCodeKeepsCursor() {
+        loadMarkdown("- alpha beta\n- 次\n")
+        press("l"); press("l")
+        press("a")
+        type("X")
+        pressEscape()
+        XCTAssertEqual(currentText, "alpXha beta")
+        XCTAssertEqual(editor.cursorColumnForTesting, 3)
+
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  ```\n- After\n")
+        press("j")
+        let codeID = editor.currentID!
+        press("i")
+        guard let codeView = activeCodeTextView else { return XCTFail("expected code text view") }
+        XCTAssertEqual(codeView.string, "```swift\nlet a = 1\n```")
+        // Edit in the middle of the code (not at the start/end) and leave with Esc.
+        codeView.setSelectedRange(NSRange(location: 14, length: 0)) // after "let a"
+        typeCode("X")
+        pressEscape()
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let aX = 1")
+        XCTAssertEqual(editor.codeCursorColumnForTesting, 5)
+    }
+
+    func testCodeBlockEditingValidatesFenceAndRevertsOnFocusLoss() {
+        loadMarkdown("- Code\n  ```swift\n  let a = 1\n  ```\n- After\n")
+        press("j")
+        let codeID = editor.currentID!
+        press("i")
+        guard var codeView = activeCodeTextView else { return XCTFail("expected code text view") }
+        XCTAssertEqual(codeView.string, "```swift\nlet a = 1\n```")
+        // While editing, the fenced Markdown is shown as list-like text (body font).
+        let font = codeView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(font?.pointSize ?? 0, Theme.bodyFont.pointSize, accuracy: 0.01)
+
+        // Removing the closing fence keeps INSERT active with a message.
+        codeView.string = "```swift\nlet a = 1"
+        pressEscape()
+        XCTAssertEqual(editor.mode, .insert)
+        XCTAssertTrue(delegate.lastMessage.contains("解釈できません"), delegate.lastMessage)
+
+        // Fixing the fence commits the new content.
+        codeView = activeCodeTextView ?? codeView
+        codeView.string = "```swift\nlet a = 2\n```"
+        pressEscape()
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let a = 2")
+
+        // An invalid draft reverts to the original code when focus leaves the row.
+        press("i")
+        let invalidView = activeCodeTextView!
+        invalidView.string = "```swift\nbroken"
+        editor.rowDidRequestSelect(session.document.nodes[1].id)
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(session.document.node(id: codeID)?.codeBlock?.content, "let a = 2")
+        XCTAssertTrue(delegate.lastMessage.contains("元のコードに戻しました"), delegate.lastMessage)
     }
 
     func testTypingCodeFenceInNodeConvertsToCodeBlockOnEscape() {

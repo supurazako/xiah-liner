@@ -67,6 +67,8 @@ class RowView: NSView {
     func refreshSearch(query: String?) {}
     /// Caret position (UTF-16 offset) while this row is being edited in INSERT mode.
     var caretRawOffset: Int? { nil }
+    /// Raw Markdown draft shown while editing a code block/table (used for the status position).
+    var editingTextForPosition: String? { nil }
 }
 
 /// Draws a characterwise visual selection behind the row's text view.
@@ -607,7 +609,7 @@ final class CodeTextView: NSTextView, NSTextViewDelegate {
         isSelectable = false
         isRichText = false
         importsGraphics = false
-        allowsUndo = false
+        allowsUndo = true
         drawsBackground = false
         textContainerInset = .zero
         textContainer?.lineFragmentPadding = 0
@@ -682,14 +684,7 @@ final class CodeTextView: NSTextView, NSTextViewDelegate {
         }
 
         if mods.contains(.command) {
-            if event.charactersIgnoringModifiers?.lowercased() == "z" {
-                if mods.contains(.shift) {
-                    codeDelegate?.codeTextViewDidRequestRedo(self)
-                } else {
-                    codeDelegate?.codeTextViewDidRequestUndo(self)
-                }
-                return
-            }
+            // Native undo/copy/paste while editing the raw fenced Markdown.
             super.keyDown(with: event)
             return
         }
@@ -935,21 +930,45 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
 
     // MARK: - Editing
 
+    /// Fenced Markdown source shown while editing (temporarily undoes the code-block conversion).
+    private func fencedSource() -> String {
+        let info = block.language.isEmpty ? "" : block.language
+        var lines = ["```" + info]
+        lines.append(contentsOf: content.components(separatedBy: "\n"))
+        lines.append("```")
+        return lines.joined(separator: "\n")
+    }
+
+    private var editingContentStart: Int {
+        let info = block.language.isEmpty ? "" : block.language
+        return (("```" + info) as NSString).length + 1
+    }
+
+    var draftMarkdown: String { codeTextView.string }
+    override var editingTextForPosition: String? { isEditing ? codeTextView.string : nil }
+
+    /// Converts a caret offset in the fenced draft to an offset in the code content.
+    func contentOffset(forDraftCaret offset: Int) -> Int {
+        let contentLength = (content as NSString).length
+        return min(max(offset - editingContentStart, 0), contentLength)
+    }
+
     override func beginEditing(caret: InsertCaret) {
         guard isEditableCodeBlock else { return }
-        // Show plain, editable text while typing; syntax highlighting returns when INSERT ends.
+        // Temporarily show the original fenced Markdown as a list-like editable row.
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 2
+        paragraph.lineSpacing = Theme.lineSpacing
         paragraph.lineBreakMode = .byWordWrapping
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: Theme.codeFont,
-            .foregroundColor: Theme.codeTextColor,
+            .font: Theme.bodyFont,
+            .foregroundColor: Theme.textColor,
             .paragraphStyle: paragraph
         ]
-        codeTextView.string = content
+        let source = fencedSource()
+        codeTextView.string = source
         codeTextView.typingAttributes = attributes
-        codeTextView.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: (codeTextView.string as NSString).length))
-        codeTextView.insertionPointColor = Theme.codeTextColor
+        codeTextView.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: (source as NSString).length))
+        codeTextView.insertionPointColor = Theme.textColor
         codeTextView.isEditable = true
         codeTextView.isSelectable = true
         codeTextView.isEditingMode = true
@@ -958,15 +977,27 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         cursorRect = .zero
         needsDisplay = true
         window?.makeFirstResponder(codeTextView)
-        let length = (codeTextView.string as NSString).length
+        let sourceLength = (source as NSString).length
+        let prefix = editingContentStart
+        let contentLength = (content as NSString).length
         let location: Int
         switch caret {
-        case .start: location = 0
-        case .end: location = length
-        case .index(let index): location = min(max(index, 0), length)
+        case .start: location = min(prefix, sourceLength)
+        case .end: location = min(prefix + contentLength, sourceLength)
+        case .index(let index): location = min(prefix + min(max(index, 0), contentLength), sourceLength)
         }
         codeTextView.setSelectedRange(NSRange(location: location, length: 0))
         codeTextView.scrollRangeToVisible(NSRange(location: location, length: 0))
+        needsDisplay = true
+    }
+
+    func endEditing() {
+        guard isEditing else { return }
+        isEditing = false
+        codeTextView.isEditingMode = false
+        codeTextView.isEditable = false
+        codeTextView.isSelectable = true
+        updateCodeText()
         needsDisplay = true
     }
 
@@ -974,8 +1005,7 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
 
     func codeTextViewDidChange(_ textView: CodeTextView) {
         guard isEditing else { return }
-        content = textView.string
-        actionDelegate?.rowDidRequestCodeTextChange(nodeID, text: content)
+        actionDelegate?.rowDidRequestRelayout()
     }
 
     func codeTextViewDidRequestEscape(_ textView: CodeTextView) {
@@ -1030,6 +1060,18 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
     // MARK: Layout
 
     override func layoutRow(x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        if isEditing {
+            // List-like editing layout (bullet marker + raw fenced Markdown).
+            let indentX = 16 + CGFloat(depth) * 22
+            let editX = indentX + 28
+            let editWidth = max(100, width - editX - 16)
+            let textHeight = max(sizeTextViewToFit(codeTextView, width: editWidth), Theme.bodyLineHeight)
+            codeTextView.frame = NSRect(x: editX, y: 4, width: editWidth, height: max(textHeight, 1))
+            boxRect = .zero
+            copyButtonRect = .zero
+            openButtonRect = .zero
+            return textHeight + 8
+        }
         contentX = 16 + CGFloat(depth) * 22 + 4
         let boxWidth = max(140, width - contentX - 16)
         let innerPadding: CGFloat = 12
@@ -1072,6 +1114,17 @@ final class CodeRowView: RowView, CodeTextViewDelegate {
         } else if isCurrent {
             Theme.currentRowBackground.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
+        }
+
+        if isEditing {
+            // Draw the same leaf dot as a bullet row while editing the raw fenced Markdown.
+            let indentX = 16 + CGFloat(depth) * 22
+            let markerCenter = NSPoint(x: indentX + 17.5, y: 4 + Theme.bodyLineHeight / 2 - 0.5)
+            let radius: CGFloat = 2.6
+            let dot = NSBezierPath(ovalIn: NSRect(x: markerCenter.x - radius, y: markerCenter.y - radius, width: radius * 2, height: radius * 2))
+            (isCurrent ? Theme.accent : Theme.tertiaryTextColor).setFill()
+            dot.fill()
+            return
         }
 
         let path = NSBezierPath(roundedRect: boxRect, xRadius: 7, yRadius: 7)
@@ -1307,6 +1360,7 @@ final class TableRowView: RowView, TableTextViewDelegate {
     var isEditingForTesting: Bool { isEditing }
     var draftMarkdown: String { textView.string }
     var tableTextViewForTesting: TableTextView { textView }
+    override var editingTextForPosition: String? { isEditing ? textView.string : nil }
 
     override func beginEditing(caret: InsertCaret) {
         guard !isEditing else { return }
@@ -1314,11 +1368,11 @@ final class TableRowView: RowView, TableTextViewDelegate {
         let markdown = MarkdownDocument.serialize(OutlineDocument(nodes: [Node(kind: .table(table), text: "")]))
         let initial = markdown.hasSuffix("\n") ? String(markdown.dropLast()) : markdown
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 2
+        paragraph.lineSpacing = Theme.lineSpacing
         paragraph.lineBreakMode = .byWordWrapping
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: Theme.codeFont,
-            .foregroundColor: Theme.tableTextColor,
+            .font: Theme.bodyFont,
+            .foregroundColor: Theme.textColor,
             .paragraphStyle: paragraph
         ]
         textView.isEditingMode = true
@@ -1328,7 +1382,7 @@ final class TableRowView: RowView, TableTextViewDelegate {
         textView.string = initial
         textView.typingAttributes = attributes
         textView.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: (initial as NSString).length))
-        textView.insertionPointColor = Theme.tableTextColor
+        textView.insertionPointColor = Theme.textColor
         needsDisplay = true
         window?.makeFirstResponder(textView)
         let length = (initial as NSString).length
@@ -1379,15 +1433,17 @@ final class TableRowView: RowView, TableTextViewDelegate {
         let contentX = 16 + CGFloat(depth) * 22 + 4
         let available = max(180, width - contentX - 16)
         if isEditing {
-            let textWidth = max(120, available - cellPaddingX * 2)
-            let textHeight = max(sizeTextViewToFit(textView, width: textWidth), 24)
-            let boxHeight = textHeight + cellPaddingY * 2
-            boxRect = NSRect(x: contentX, y: 2, width: available, height: boxHeight)
-            textView.frame = NSRect(x: contentX + cellPaddingX, y: 2 + cellPaddingY, width: textWidth, height: textHeight)
+            // List-like editing layout (bullet marker + raw table Markdown).
+            let indentX = 16 + CGFloat(depth) * 22
+            let editX = indentX + 28
+            let editWidth = max(100, width - editX - 16)
+            let textHeight = max(sizeTextViewToFit(textView, width: editWidth), Theme.bodyLineHeight)
+            textView.frame = NSRect(x: editX, y: 4, width: editWidth, height: max(textHeight, 1))
+            boxRect = .zero
             columnWidths = []
             rowRects = []
             renderedRows = []
-            return boxHeight + 4
+            return textHeight + 8
         }
         let columns = table.columnCount
         guard columns > 0 else {
@@ -1470,7 +1526,6 @@ final class TableRowView: RowView, TableTextViewDelegate {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard !boxRect.isEmpty else { return }
         if visualSelected {
             Theme.visualRowBackground.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
@@ -1479,15 +1534,19 @@ final class TableRowView: RowView, TableTextViewDelegate {
             NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 6, yRadius: 6).fill()
         }
 
-        let outerPath = NSBezierPath(roundedRect: boxRect, xRadius: 6, yRadius: 6)
         if isEditing {
-            Theme.tableHeaderBackground.setFill()
-            outerPath.fill()
-            Theme.tableBorder.setStroke()
-            outerPath.lineWidth = 1
-            outerPath.stroke()
+            // Draw the same leaf dot as a bullet row while editing the raw table Markdown.
+            let indentX = 16 + CGFloat(depth) * 22
+            let markerCenter = NSPoint(x: indentX + 17.5, y: 4 + Theme.bodyLineHeight / 2 - 0.5)
+            let radius: CGFloat = 2.6
+            let dot = NSBezierPath(ovalIn: NSRect(x: markerCenter.x - radius, y: markerCenter.y - radius, width: radius * 2, height: radius * 2))
+            (isCurrent ? Theme.accent : Theme.tertiaryTextColor).setFill()
+            dot.fill()
             return
         }
+        guard !boxRect.isEmpty else { return }
+
+        let outerPath = NSBezierPath(roundedRect: boxRect, xRadius: 6, yRadius: 6)
         if let headerRow = rowRects.first {
             NSGraphicsContext.saveGraphicsState()
             outerPath.addClip()

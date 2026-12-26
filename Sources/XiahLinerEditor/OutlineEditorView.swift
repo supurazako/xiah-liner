@@ -90,6 +90,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     private var preferredColumn: Int = 0
     /// NORMAL-mode block cursor inside a code block: UTF-16 offset in the code text.
     private var codeCursorColumn: Int = 0
+    /// Caret offset in code content captured just before committing a fenced draft.
+    private var pendingCodeCaretInContent: Int?
     /// Desired column remembered while moving between code blocks / nodes.
     private var codePreferredColumn: Int = 0
 
@@ -135,15 +137,19 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         if let node = session.document.node(id: current), case .codeBlock(let block) = node.kind {
             // In code blocks show line and column: at the block cursor in NORMAL, at the caret in INSERT.
             let offset: Int?
-            if mode == .insert {
+            let source: String
+            if mode == .insert, let draft = rowFor(current)?.editingTextForPosition {
                 offset = rowFor(current)?.caretRawOffset
+                source = draft
             } else if mode == .normal {
                 offset = codeCursorColumn
+                source = block.content
             } else {
                 offset = nil
+                source = block.content
             }
             if let offset {
-                let ns = block.content as NSString
+                let ns = source as NSString
                 let clamped = min(max(offset, 0), ns.length)
                 let lines = ns.substring(to: clamped).components(separatedBy: "\n")
                 let column = (lines.last?.count ?? 0) + 1
@@ -1848,7 +1854,15 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
 
     private func exitInsertToNormal() {
         guard mode == .insert else { return }
-        // Commit a table being edited (revert when invalid, since focus is leaving it).
+        // Commit a code block / table being edited (revert when invalid, since focus is leaving it).
+        var codeCaretInContent = pendingCodeCaretInContent
+        pendingCodeCaretInContent = nil
+        if let id = currentID, let row = rowFor(id) as? CodeRowView, row.isEditing {
+            if let draftCaret = row.caretRawOffset {
+                codeCaretInContent = row.contentOffset(forDraftCaret: draftCaret)
+            }
+            _ = commitCodeEditingIfNeeded(allowStay: false)
+        }
         if let id = currentID, let row = rowFor(id) as? TableRowView, row.isEditing {
             _ = commitTableEditingIfNeeded(allowStay: false)
         }
@@ -1868,8 +1882,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         } else {
             convertedMessage = nil
         }
-        if let id = currentID, let node = session.document.node(id: id), let rawCaret {
-            if node.isBullet {
+        if let id = currentID, let node = session.document.node(id: id) {
+            if node.isBullet, let rawCaret {
                 let mapping = InlineRenderer.renderMapping(node.text)
                 // Like Vim, leaving INSERT puts the block cursor on the character just before the caret
                 // (the last typed character).
@@ -1879,10 +1893,11 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
                 cursorColumn = length > 0 ? min(column, length - 1) : 0
                 preferredColumn = cursorColumn
             } else if case .codeBlock(let block) = node.kind {
+                let caret = codeCaretInContent ?? rawCaret ?? 0
                 let ns = block.content as NSString
                 let length = ns.length
                 if length > 0 {
-                    var column = min(max(rawCaret, 0), length)
+                    var column = min(max(caret, 0), length)
                     if column > 0 {
                         column -= 1
                         if column > 0 {
@@ -1906,6 +1921,38 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         if let convertedMessage {
             showMessage(convertedMessage)
         }
+    }
+
+    /// Parses the edited fenced Markdown draft and commits it to the code block.
+    /// Returns false only when `allowStay` is true and the draft is not a valid fenced block.
+    private func commitCodeEditingIfNeeded(allowStay: Bool) -> Bool {
+        guard let id = currentID, let node = session.document.node(id: id), case .codeBlock(let original) = node.kind,
+              let row = rowFor(id) as? CodeRowView, row.isEditing else { return true }
+        var lines = row.draftMarkdown.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        guard let parsed = MarkdownDocument.parseFencedCodeBlock(lines) else {
+            if allowStay {
+                showMessage("コードブロックとして解釈できません（閉じフェンス ``` を確認）")
+                return false
+            }
+            row.endEditing()
+            showMessage("コードブロックとして解釈できなかったため元のコードに戻しました")
+            return true
+        }
+        let updated = Node.CodeBlock(language: parsed.language, filePath: nil, content: parsed.content)
+        if updated != original {
+            var document = session.document
+            document.update(id: id) { node in
+                node.kind = .codeBlock(updated)
+                node.text = updated.content
+            }
+            session.setDocument(document)
+            showMessage("コードブロックを更新しました")
+        }
+        row.endEditing()
+        return true
     }
 
     /// If the node being edited contains a valid pipe-table block at the end of its text
@@ -2230,6 +2277,7 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
 
     func rowDidRequestRelayout() {
         layoutRows()
+        notifyPosition()
     }
 
     func rowDidRequestResizeImage(_ nodeID: UUID, image: EmbeddedImage, width: Int?) {
@@ -2270,7 +2318,16 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
     }
 
     func rowDidRequestEndCodeEditing(_ nodeID: UUID) {
-        exitInsertToNormal()
+        guard mode == .insert else { return }
+        pendingCodeCaretInContent = nil
+        if let id = currentID, let row = rowFor(id) as? CodeRowView, row.isEditing, let draftCaret = row.caretRawOffset {
+            pendingCodeCaretInContent = row.contentOffset(forDraftCaret: draftCaret)
+        }
+        if commitCodeEditingIfNeeded(allowStay: true) {
+            exitInsertToNormal()
+        } else {
+            pendingCodeCaretInContent = nil
+        }
     }
 
     func rowDidRequestCodeUndo(_ nodeID: UUID) {
