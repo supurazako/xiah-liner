@@ -1611,6 +1611,39 @@ final class EditorKeyTests: XCTestCase {
         XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["表", "表: 項目 / Basic / Tab5", "次"])
     }
 
+    func testTypingCodeFenceInNodeConvertsToCodeBlockOnEscape() {
+        loadMarkdown("- \n- 次\n")
+        let firstID = session.document.nodes[0].id
+        press("i")
+        type("```swift\nlet x = 1\nprint(x)\n```")
+        pressEscape()
+        XCTAssertEqual(editor.mode, .normal)
+        XCTAssertEqual(editor.currentID, firstID)
+        guard case .codeBlock(let block) = session.document.nodes[0].kind else { return XCTFail("expected code block") }
+        XCTAssertEqual(block.language, "swift")
+        XCTAssertEqual(block.content, "let x = 1\nprint(x)")
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["code: swift", "次"])
+        XCTAssertEqual(MarkdownDocument.serialize(session.document), "```swift\nlet x = 1\nprint(x)\n```\n- 次\n")
+        XCTAssertTrue(delegate.lastMessage.contains("コードブロックとして表示"), delegate.lastMessage)
+
+        press("u")
+        guard case .bullet = session.document.nodes[0].kind else { return XCTFail("undo should restore the bullet") }
+        XCTAssertEqual(session.document.nodes[0].text, "")
+    }
+
+    func testTypingCodeFenceUnderLabelBecomesChildCodeBlock() {
+        loadMarkdown("- コード\n- 次\n")
+        press("A")
+        type("\n```rust\nfn main() {}\n```")
+        pressEscape()
+        XCTAssertEqual(editor.visibleNodeTitlesForTesting, ["コード", "code: rust", "次"])
+        XCTAssertEqual(session.document.nodes[0].text, "コード")
+        guard case .codeBlock(let block) = session.document.nodes[0].children[0].kind else { return XCTFail("expected child code block") }
+        XCTAssertEqual(block.language, "rust")
+        XCTAssertEqual(block.content, "fn main() {}")
+        XCTAssertEqual(MarkdownDocument.serialize(session.document), "- コード\n  ```rust\n  fn main() {}\n  ```\n- 次\n")
+    }
+
     func testTableCanBeEditedInPlaceAndUpdatesGrid() {
         let markdown = """
         - 表

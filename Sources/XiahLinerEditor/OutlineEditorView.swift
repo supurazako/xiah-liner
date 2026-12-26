@@ -1860,7 +1860,14 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             undoStack.removeLast()
         }
         mode = .normal
-        let convertedTable = convertTypedTableIfNeeded()
+        let convertedMessage: String?
+        if convertTypedTableIfNeeded() {
+            convertedMessage = "表として表示しました"
+        } else if convertTypedCodeBlockIfNeeded() {
+            convertedMessage = "コードブロックとして表示しました"
+        } else {
+            convertedMessage = nil
+        }
         if let id = currentID, let node = session.document.node(id: id), let rawCaret {
             if node.isBullet {
                 let mapping = InlineRenderer.renderMapping(node.text)
@@ -1896,8 +1903,8 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
         delegate?.editor(self, didChangeMode: mode)
         reloadRows()
         focus()
-        if convertedTable {
-            showMessage("表として表示しました")
+        if let convertedMessage {
+            showMessage(convertedMessage)
         }
     }
 
@@ -1956,6 +1963,54 @@ public final class OutlineEditorView: NSView, RowActionDelegate {
             document.update(id: id) { $0.text = prefix.joined(separator: "\n") }
             let tableNode = Node(kind: .table(table), text: "")
             document.insert(tableNode, at: path + [0])
+        }
+        session.setDocument(document)
+        return true
+    }
+
+    /// If the node being edited ends with a fenced code block (typed with Shift+Enter),
+    /// convert it into a code block node on leaving INSERT.
+    /// - A node whose whole text is a fenced block becomes a code block node.
+    /// - Text before the fence stays as the bullet and the code block becomes its first child.
+    private func convertTypedCodeBlockIfNeeded() -> Bool {
+        guard let id = currentID, let node = session.document.node(id: id), node.isBullet else { return false }
+        var lines = node.text.components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        guard lines.count >= 2 else { return false }
+
+        var blockStart: Int?
+        var parsedBlock: Node.CodeBlock?
+        for start in 0..<lines.count {
+            let trimmed = lines[start].trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") else { continue }
+            if let block = MarkdownDocument.parseFencedCodeBlock(Array(lines[start...])) {
+                blockStart = start
+                parsedBlock = block
+                break
+            }
+        }
+        guard let start = blockStart, let block = parsedBlock, let path = session.document.indexPath(of: id) else {
+            return false
+        }
+
+        var document = session.document
+        if start == 0 {
+            guard node.children.isEmpty else { return false }
+            document.update(id: id) { node in
+                node.kind = .codeBlock(block)
+                node.text = block.content
+            }
+        } else {
+            var prefix = Array(lines[0..<start])
+            while let last = prefix.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+                prefix.removeLast()
+            }
+            guard !prefix.isEmpty else { return false }
+            document.update(id: id) { $0.text = prefix.joined(separator: "\n") }
+            let codeNode = Node(kind: .codeBlock(block), text: block.content)
+            document.insert(codeNode, at: path + [0])
         }
         session.setDocument(document)
         return true

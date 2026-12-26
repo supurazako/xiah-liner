@@ -146,6 +146,21 @@ final class MarkdownTests: XCTestCase {
         XCTAssertTrue(serialized.contains("| x \\| y | z |"), serialized)
     }
 
+    func testParseFencedCodeBlock() {
+        let block = MarkdownDocument.parseFencedCodeBlock(["```swift", "let x = 1", "", "print(x)", "```"])
+        XCTAssertEqual(block?.language, "swift")
+        XCTAssertNil(block?.filePath)
+        XCTAssertEqual(block?.content, "let x = 1\n\nprint(x)")
+
+        let fileBlock = MarkdownDocument.parseFencedCodeBlock(["```rust file:../src/main.rs", "fn main() {}", "```"])
+        XCTAssertEqual(fileBlock?.language, "rust")
+        XCTAssertEqual(fileBlock?.filePath, "../src/main.rs")
+
+        XCTAssertNil(MarkdownDocument.parseFencedCodeBlock(["```swift", "let x = 1"]))
+        XCTAssertNil(MarkdownDocument.parseFencedCodeBlock(["```swift", "x", "```", "tail"]))
+        XCTAssertNil(MarkdownDocument.parseFencedCodeBlock(["text", "```swift", "x", "```"]))
+    }
+
     func testParseTableBlock() {
         let table = MarkdownDocument.parseTableBlock(["| a | b | c |", "| - | - | - |", "| d | e | f|"])
         XCTAssertEqual(table?.header, ["a", "b", "c"])

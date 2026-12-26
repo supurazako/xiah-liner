@@ -245,6 +245,26 @@ public enum MarkdownDocument {
 
     // MARK: - Pipe tables
 
+    /// Parses a standalone fenced code block (opening fence, content, closing fence).
+    /// All lines must belong to the block; returns nil otherwise.
+    public static func parseFencedCodeBlock(_ lines: [String]) -> Node.CodeBlock? {
+        guard lines.count >= 2 else { return nil }
+        let opening = lines[0].drop(while: { $0 == " " || $0 == "\t" })
+        guard let fence = fenceInfo(opening) else { return nil }
+        var closeIndex: Int?
+        for index in 1..<lines.count {
+            let candidate = lines[index].drop(while: { $0 == " " || $0 == "\t" })
+            if isClosingFence(candidate, char: fence.char, minCount: fence.count) {
+                closeIndex = index
+                break
+            }
+        }
+        guard let closeIndex, closeIndex == lines.count - 1 else { return nil }
+        let content = lines[1..<closeIndex].joined(separator: "\n")
+        let parsedInfo = parseCodeInfo(fence.info)
+        return Node.CodeBlock(language: parsedInfo.language, filePath: parsedInfo.filePath, content: content)
+    }
+
     /// Parses a standalone pipe-table block. All lines must belong to the table
     /// (header row, separator row, optional body rows); returns nil otherwise.
     public static func parseTableBlock(_ lines: [String]) -> Node.Table? {
